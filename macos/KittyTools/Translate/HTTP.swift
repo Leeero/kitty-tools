@@ -360,7 +360,8 @@ private nonisolated enum TCPHTTP {
   private static func connect(_ connection: NWConnection, timeout: TimeInterval) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
       group.addTask {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        try await withCheckedThrowingContinuation {
+          (continuation: CheckedContinuation<Void, Error>) in
           let once = Mutex(false)
           connection.stateUpdateHandler = { state in
             let resumeOnce = { (result: Result<Void, Error>) in
