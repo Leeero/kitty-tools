@@ -265,7 +265,8 @@ struct ReminderTests {
     #expect(clean.title == "有 换行")
     #expect(clean.symbol == "" && clean.fullSeconds == 0 && clean.nagMinutes == 0)
     #expect(clean.chime == Reminder.defaultChime)
-    #expect(clean.schedule.time == 1439 && clean.schedule.until == 1440)
+    // 结束早于开始的是跨过半夜（U10），留着
+    #expect(clean.schedule.time == 1439 && clean.schedule.until == 10)
     #expect(clean.schedule.days == Schedule.allDays && clean.schedule.day == 31)
     #expect(clean.schedule.every == 5)
     let many = (0..<60).map { Self.weekly("r\($0)") }
@@ -574,6 +575,9 @@ struct ReminderTests {
     #expect(parse("half an hour from now tea") == after(30, "tea"))
     #expect(parse("in an hour Lunch") == after(60, "Lunch"))
     #expect(parse("1 hour 20 min leave") == after(80, "leave"))
+    // 单词里夹着的 an hour 不算（原来「plan hour-long meeting」被认成一小时后，后面的 10m 反倒没用上）
+    #expect(parse("plan hour-long meeting in 10m") == after(10, "plan hour-long meeting"))
+    #expect(parse("clean hourglass 5 min") == after(5, "clean hourglass"))
     // remind me … to …
     #expect(ReminderPhrase.query("remind me in 10 min to stretch") == "in 10 min to stretch")
     #expect(ReminderPhrase.query("Remind me 5m") == "5m")
@@ -585,8 +589,8 @@ struct ReminderTests {
     #expect(ReminderPhrase.isRepeating("daily standup"))
     #expect(!ReminderPhrase.isRepeating("check everything 10 min"))
     #expect(parse("begin 10 min") == after(10, "begin"))
-    // 英文的「哪天几点」这一版不认（ponytail，ReminderPhrase 文件头）
-    #expect(parse("tomorrow stretch") == nil)
+    // 英文的「哪天几点」（产品体检 C4）在 phraseEnglishMoments 里
+    #expect(parse("tomorrow stretch") == .init(date: Self.at(3, 9), title: "stretch"))
     // 没写内容：标题是建的那一刻的语言（单测宿主是中文）
     #expect(parse("10 min")?.title == "时间到了")
   }
@@ -642,6 +646,192 @@ struct ReminderTests {
     _ = now
   }
 
+  /// 英文的「哪天几点」（产品体检 C4）：today / tonight / tomorrow、星期几、next，at 3、3pm、9:30、10:30am；12 小时制；
+  /// 没写哪天、没写 am pm 的取最近的将来；光写一个数不算几点（tonight 后面的算）
+  @Test func phraseEnglishMoments() {
+    func parse(_ text: String, at time: Date = Self.at(2, 10)) -> ReminderPhrase.Parsed? {
+      ReminderPhrase.parse(text, now: time, calendar: Self.calendar)
+    }
+    #expect(parse("tomorrow 9am call mom") == .init(date: Self.at(3, 9), title: "call mom"))
+    #expect(parse("call mom at 3pm") == .init(date: Self.at(2, 15), title: "call mom"))
+    #expect(parse("to call mom at 3pm") == .init(date: Self.at(2, 15), title: "call mom"))
+    #expect(parse("tonight 8 movie") == .init(date: Self.at(2, 20), title: "movie"))
+    #expect(parse("tonight gym")?.date == Self.at(2, 20))
+    // 今天就是周一、10:30 还没到：今天（同中文「周一 11点」）
+    #expect(parse("monday 10:30 standup") == .init(date: Self.at(2, 10, 30), title: "standup"))
+    #expect(parse("monday 9am standup")?.date == Self.at(9, 9))
+    #expect(parse("Friday 4pm report")?.date == Self.at(6, 16))
+    #expect(parse("next monday report")?.date == Self.at(9, 9))
+    #expect(parse("wed at 9:15 dentist")?.date == Self.at(4, 9, 15))
+    #expect(parse("today 5 pm tea")?.date == Self.at(2, 17))
+    #expect(parse("12am")?.date == Self.at(3, 0))
+    #expect(parse("12pm lunch")?.date == Self.at(2, 12))
+    #expect(parse("11:30pm")?.date == Self.at(2, 23, 30))
+    // 没写哪天、没写 am pm：最近的将来（10:00 说 at 9 是今晚 21:00）；过了今天的就是明天
+    #expect(parse("at 9 standup")?.date == Self.at(2, 21))
+    #expect(parse("at 9am standup")?.date == Self.at(3, 9))
+    #expect(parse("9:30pm", at: Self.at(2, 22))?.date == Self.at(3, 21, 30))
+    // 光写一个数：没写哪天的不算时间，写了哪天的那个数留在标题里
+    #expect(parse("buy 3 apples") == nil)
+    #expect(parse("tomorrow 3 apples") == .init(date: Self.at(3, 9), title: "3 apples"))
+    // 写错了；单词里带着这些字的不误认
+    #expect(parse("13pm") == nil)
+    #expect(parse("monthly") == nil)
+    #expect(parse("friends") == nil && parse("mondays") == nil)
+    // 中文那一套照旧；「多久之后」先出现时按它
+    #expect(parse("明天9点 交周报") == .init(date: Self.at(3, 9), title: "交周报"))
+    #expect(parse("in 10 min stretch tomorrow")?.date == Self.at(2, 10, 10))
+  }
+
+  /// 重复的（产品体检 C4）：认成详情页的草稿——哪种、哪几天、几点、标题；几点不按「最近的将来」挑；认不出是哪种的给 nil
+  @Test func phraseRepeating() {
+    func draft(_ text: String) -> ReminderPhrase.Repeating? {
+      ReminderPhrase.repeating(text, now: Self.at(2, 10), calendar: Self.calendar)
+    }
+    func weekly(_ days: [Int], _ hour: Int, _ minute: Int = 0) -> Schedule {
+      Schedule(kind: .weekly, time: hour * 60 + minute, days: days)
+    }
+    #expect(draft("每天9点 吃药") == .init(schedule: weekly(Schedule.allDays, 9), title: "吃药"))
+    #expect(draft("每天早上8点半 跑步")?.schedule == weekly(Schedule.allDays, 8, 30))
+    #expect(draft("每晚10点 背单词") == .init(schedule: weekly(Schedule.allDays, 22), title: "背单词"))
+    #expect(draft("每晚 泡脚")?.schedule == weekly(Schedule.allDays, 20))
+    #expect(draft("天天 喝水")?.schedule == weekly(Schedule.allDays, 9))
+    #expect(
+      draft("工作日 18:30 写日报") == .init(schedule: weekly(Schedule.workdays, 18, 30), title: "写日报"))
+    #expect(draft("每周五下午4点 交周报") == .init(schedule: weekly([6], 16), title: "交周报"))
+    #expect(draft("每周一三五 健身")?.schedule == weekly([2, 4, 6], 9))
+    #expect(draft("每周 打扫")?.schedule == weekly([2], 9))  // 今天周一
+    #expect(draft("每个周末 买菜")?.schedule == weekly([1, 7], 9))
+    #expect(
+      draft("每月1号 交房租")
+        == .init(schedule: Schedule(kind: .monthly, time: 9 * 60, day: 1), title: "交房租"))
+    #expect(draft("每月 还信用卡")?.schedule == Schedule(kind: .monthly, time: 9 * 60, day: 2))
+    #expect(
+      draft("每隔45分钟 站一会儿")
+        == .init(schedule: Schedule(kind: .interval, every: 45), title: "站一会儿"))
+    #expect(draft("每半小时 喝水")?.schedule == Schedule(kind: .interval, every: 30))
+    #expect(draft("每小时 活动")?.schedule == Schedule(kind: .interval, every: 60))
+    #expect(draft("每隔25分钟")?.schedule.every == 20)  // 取详情页有的最近一档
+    #expect(draft("每隔40分钟 喝水")?.title == "喝水")
+    // 英文
+    #expect(
+      draft("every day at 9am to take pills")
+        == .init(schedule: weekly(Schedule.allDays, 9), title: "take pills"))
+    #expect(draft("daily standup")?.schedule == weekly(Schedule.allDays, 9))
+    #expect(draft("weekdays 6pm wrap up")?.schedule == weekly(Schedule.workdays, 18))
+    #expect(
+      draft("every monday 10:30 standup") == .init(schedule: weekly([2], 10, 30), title: "standup"))
+    #expect(draft("every evening walk")?.schedule == weekly(Schedule.allDays, 20))
+    #expect(
+      draft("every 30 min stretch")
+        == .init(schedule: Schedule(kind: .interval, every: 30), title: "stretch"))
+    #expect(draft("hourly water")?.schedule == Schedule(kind: .interval, every: 60))
+    #expect(
+      draft("every month on the 5th rent")?.schedule
+        == Schedule(kind: .monthly, time: 9 * 60, day: 5))
+    #expect(draft("weekly review")?.schedule == weekly([2], 9))
+    // 没写内容：标题是「时间到了」
+    #expect(draft("每天9点")?.title == ReminderPhrase.defaultTitle)
+    // 认不出是哪种的；不是重复的；写错的钟点
+    #expect(draft("每隔一天 浇花") == nil && ReminderPhrase.isRepeating("每隔一天 浇花"))
+    #expect(draft("every other day") == nil && ReminderPhrase.isRepeating("every other day"))
+    #expect(draft("明天9点 交周报") == nil)
+    #expect(draft("每天25点") == nil)
+    // 这些都算重复的（一次性的那条路不拿它们建）
+    for text in ["每45分钟 站起来", "天天 喝水", "weekdays 6pm", "every monday 10am", "monthly rent"] {
+      #expect(ReminderPhrase.isRepeating(text) && ReminderPhrase.parse(text) == nil, "\(text)")
+    }
+    #expect(!ReminderPhrase.isRepeating("this weekend groceries"))
+    // 评审：「每」后面不是时间单位、英文的 weekly 不在开头也不挨着钟点——照旧是一次性的
+    let now = Self.at(2, 10)
+    for (text, date) in [
+      ("10分钟后 检查每一项", now.addingTimeInterval(600)), ("下午3点 把每一份合同签了", Self.at(2, 15)),
+      ("in 10 min to send the weekly report", now.addingTimeInterval(600)),
+      ("in 30 min weekly sync", now.addingTimeInterval(1800)),
+    ] {
+      #expect(!ReminderPhrase.isRepeating(text) && draft(text) == nil, "\(text)")
+      #expect(
+        ReminderPhrase.parse(text, now: now, calendar: Self.calendar)?.date == date, "\(text)")
+    }
+    #expect(
+      ReminderPhrase.isRepeating("standup daily at 9am")
+        && ReminderPhrase.isRepeating("6pm weekdays"))
+    #expect(!ReminderPhrase.isRepeating("下午3点 处理工作日报") && !ReminderPhrase.isRepeating("每一分钱都记下"))
+    // 评审：只写了哪段时间、没写几点——那段的钟点（同一次性的口径），时段词不留在标题里
+    #expect(draft("每周五下午 开会") == .init(schedule: weekly([6], 15), title: "开会"))
+    #expect(draft("每天晚上 遛狗") == .init(schedule: weekly(Schedule.allDays, 20), title: "遛狗"))
+    #expect(draft("工作日中午 吃药")?.schedule == weekly(Schedule.workdays, 12))
+    #expect(draft("每月1号上午 交房租")?.schedule == Schedule(kind: .monthly, time: 9 * 60, day: 1))
+  }
+
+  /// 专注模式这会儿怎么算（产品体检 D1）：「只在刘海上挂图标」而刘海岛没添加时不压着、照弹轻提醒不出声，间隔类照旧歇着
+  @Test func focusWithoutIslandStillAlerts() {
+    #expect(ReminderCenter.focusOutcome(.light, islandAdded: true) == (true, false, true))
+    #expect(ReminderCenter.focusOutcome(.light, islandAdded: false) == (false, true, true))
+    #expect(ReminderCenter.focusOutcome(.hold, islandAdded: false) == (true, false, true))
+    #expect(ReminderCenter.focusOutcome(.normal, islandAdded: false) == (false, false, false))
+    #expect(ReminderCenter.focusOutcome(.follow, islandAdded: true) == (false, false, false))
+    // 评审：开了「专注模式时也照常提醒」的不静音、照常升方式（全屏）；没开的降成轻提醒
+    let quiet = Reminder(
+      id: "q", title: "q", schedule: .init(kind: .once, date: Self.at(2, 9)), alert: .full)
+    var urgent = quiet
+    urgent.id = "u"
+    urgent.duringFocus = true
+    let silent = ReminderCenter.focusOutcome(.light, islandAdded: false).silent
+    #expect(ReminderCenter.audible([quiet, urgent], silent: silent).map(\.id) == ["u"])
+    #expect(ReminderCenter.audible([quiet, urgent], silent: false).map(\.id) == ["q", "u"])
+    #expect(
+      ReminderCenter.alert(
+        for: ReminderCenter.audible([quiet], silent: silent), recording: false) == .light)
+    #expect(
+      ReminderCenter.alert(
+        for: ReminderCenter.audible([quiet, urgent], silent: silent), recording: false) == .full)
+    // 评审：没添加刘海岛时间隔类照旧歇着（不每 N 分钟静音弹一次），开了照常提醒的照响
+    let every = Schedule(kind: .interval, time: 0, until: 1440, every: 20)
+    let rest = Reminder(id: "i", title: "i", schedule: every)
+    let loud = Reminder(id: "l", title: "l", schedule: every, duringFocus: true)
+    let result = ReminderCheck.check(
+      [rest, loud], state: ReminderState(),
+      anchors: ["i": Self.at(2, 8, 30), "l": Self.at(2, 8, 30)], showing: [], now: Self.at(2, 9, 3),
+      focus: ReminderCenter.focusOutcome(.light, islandAdded: false).rests, calendar: Self.calendar)
+    #expect(result.fire == ["l"])
+  }
+
+  /// 撤销「知道了」（产品体检 C3）：原样放回原来的位置，已经有同一个编号的、满 50 条之后的不放
+  @Test func undoPutsRemindersBack() {
+    func once(_ id: String) -> Reminder {
+      Reminder(id: id, title: id, schedule: .init(kind: .once, date: Self.at(2, 9)))
+    }
+    let list = ["a", "c", "e"].map(once)
+    let back = Reminder.restoring([(1, once("b")), (3, once("d"))], to: list)
+    #expect(back.map(\.id) == ["a", "b", "c", "d", "e"])
+    #expect(Reminder.restoring([(9, once("z"))], to: list).map(\.id) == ["a", "c", "e", "z"])
+    #expect(Reminder.restoring([(0, once("a"))], to: list).map(\.id) == ["a", "c", "e"])
+    var rich = once("f")
+    rich.detail = "带上周报"
+    rich.sound = .speak
+    #expect(Reminder.restoring([(0, rich)], to: list).first == rich)
+    let full = (0..<Reminder.maxCount).map { once("r\($0)") }
+    #expect(Reminder.restoring([(0, once("x"))], to: full).count == Reminder.maxCount)
+    // 评审：推后过的（倒数上推到 10:10、10:03 提前结束）撤销后照旧 10:10 才响，不是回到 10:00 当场响
+    let call = Reminder(id: "c", title: "c", schedule: .init(kind: .once, date: Self.at(2, 10)))
+    var state = ReminderState()
+    state.marks["c"] = .init(at: Self.at(2, 9), schedule: call.schedule)
+    state.snoozed["c"] = Self.at(2, 10, 10)
+    let now = Self.at(2, 10, 3)
+    let part = state.records(of: ["c"])
+    let removed = ReminderCheck.reconciled(state, with: [], now: now)
+    #expect(removed.snoozed["c"] == nil)
+    let undone = ReminderCheck.reconciled(
+      removed.restoring(part, ids: ["c"]), with: [call], now: now)
+    #expect(
+      ReminderCheck.due(call, state: undone, anchors: [:], calendar: Self.calendar)
+        == Self.at(2, 10, 10))
+    let result = ReminderCheck.check(
+      [call], state: undone, anchors: [:], showing: [], now: now, calendar: Self.calendar)
+    #expect(result.fire.isEmpty && result.missed.isEmpty && result.next == Self.at(2, 10, 10))
+  }
+
   /// 启动器「提醒 …」那几行：认出时间的先是「建一条」，认不出 / 已经过了是一行提示，后面是已有的（写了字的只列标题里带着的）
   @Test func launcherRows() throws {
     let now = Self.at(2, 10)
@@ -659,9 +849,16 @@ struct ReminderTests {
     let filtered = LauncherModel.reminderItems("眼睛", list: list, now: now, calendar: Self.calendar)
     #expect(filtered.map(\.target) == ["eyes", LauncherModel.reminderHint])
     #expect(filtered.last?.title == "认不出时间")
+    // 重复的（产品体检 C4）：「新建提醒：吃药…」，副标题是认出来的时间规则，↩ 推进详情页；认不出是哪种的照旧提示
     let repeating = LauncherModel.reminderItems(
       "每天9点 吃药", list: [], now: now, calendar: Self.calendar)
-    #expect(repeating.map(\.title) == ["重复的提醒到设置里建"])
+    #expect(repeating.map(\.title) == ["新建提醒：吃药…"])
+    #expect(
+      repeating.first?.target == LauncherModel.reminderRepeat
+        && repeating.first?.payload == "每天9点 吃药" && repeating.first?.subtitle == "每天 9:00")
+    let unknown = LauncherModel.reminderItems(
+      "每隔一天 浇花", list: [], now: now, calendar: Self.calendar)
+    #expect(unknown.map(\.title) == ["重复的提醒到设置里建"])
     let past = LauncherModel.reminderItems("今天上午8点", list: [], now: now, calendar: Self.calendar)
     #expect(past.map(\.title) == ["这个时间已经过了"])
     #expect(LauncherModel.reminderPrompts(for: "tx").first?.completion == "tx ")
@@ -677,14 +874,176 @@ struct ReminderTests {
     #expect(ReminderPhrase.keywords.allSatisfy { WebSearch.reservedKeywords[$0] == "提醒" })
   }
 
-  /// 暂停到几点跟着状态走：列表变了不丢；时间往回调过时最多收到一天
+  /// 暂停到几点跟着状态走：列表变了不丢；时间往回调过时最多收到两天（「暂停到明天」最远到后天零点之前，E6）
   @Test func pauseSurvivesReconcileAndClockBack() {
     var state = ReminderState()
     state.pausedUntil = Self.at(2, 11)
     #expect(
       ReminderCheck.reconciled(state, with: [], now: Self.at(2, 10)).pausedUntil == Self.at(2, 11))
     state.pausedUntil = Self.at(9, 10)
-    #expect(state.pulledBack(now: Self.at(2, 10), maxSnooze: 1800).pausedUntil == Self.at(3, 10))
+    #expect(state.pulledBack(now: Self.at(2, 10), maxSnooze: 1800).pausedUntil == Self.at(4, 10))
+    state.pausedUntil = Self.at(3, 22)
+    #expect(state.pulledBack(now: Self.at(2, 10), maxSnooze: 1800).pausedUntil == Self.at(3, 22))
+  }
+
+  /// 第五轮体检 E6：暂停期间间隔类不攒（执行层传 held + away），暂停到点从那一刻重新数——17:30 暂停 1 小时，
+  /// 时段到 18:00 的「喝水」原来 18:30 补响一次，现在下一次是明天时段里
+  @Test func pauseRestsIntervalsAndRestartsAfter() {
+    let water = Reminder(
+      id: "w", title: "w",
+      schedule: Schedule(
+        kind: .interval, time: 9 * 60, until: 18 * 60, days: Schedule.workdays, every: 60))
+    var state = ReminderCheck.reconciled(ReminderState(), with: [water], now: Self.at(2, 9))
+    state.pausedUntil = Self.at(2, 18, 30)
+    var anchors = ["w": Self.at(2, 16, 45)]  // 17:45 该响
+    let during = ReminderCheck.check(
+      [water], state: state, anchors: anchors, showing: [], now: Self.at(2, 17, 50), held: true,
+      away: true, calendar: Self.calendar)
+    #expect(during == .init())
+    let early = state.endPause(now: Self.at(2, 18, 29))
+    #expect(!early && state.pausedUntil == Self.at(2, 18, 30))
+    let ended = state.endPause(now: Self.at(2, 18, 30))
+    #expect(ended && state.pausedUntil == nil)
+    anchors["w"] = Self.at(2, 18, 30)
+    let after = ReminderCheck.check(
+      [water], state: state, anchors: anchors, showing: [], now: Self.at(2, 18, 30),
+      calendar: Self.calendar)
+    #expect(after.fire.isEmpty && after.next == Self.at(3, 10))
+  }
+
+  /// 「暂停到明天」到明天第一个时段开始（E6）：没设时段的 8:00；只看开着的、明天勾了的间隔提醒；全天的不算时段；
+  /// 只有一部分设了时段时取设了的里最早的；跨过半夜的按开始的钟点；每周的钟点不算时段
+  @Test func pauseUntilTomorrowWaitsForFirstWindow() {
+    let thursday = Self.at(5, 15)
+    func until(_ list: [Reminder], at now: Date = thursday) -> Date {
+      ReminderCheck.pauseUntilTomorrow(list, now: now, calendar: Self.calendar)
+    }
+    #expect(until([]) == Self.at(6, 8))
+    let water = Reminder(
+      id: "w", title: "w",
+      schedule: Schedule(kind: .interval, time: 9 * 60, until: 18 * 60, days: Schedule.workdays))
+    #expect(until([water]) == Self.at(6, 9))
+    // 周五点：明天周六不在工作日里
+    #expect(until([water], at: Self.at(6, 17)) == Self.at(7, 8))
+    var off = water
+    off.isOn = false
+    #expect(until([off]) == Self.at(6, 8))
+    let eyes = Reminder(
+      id: "e", title: "e", schedule: Schedule(kind: .interval, time: 0, until: 1440, every: 20))
+    #expect(until([eyes]) == Self.at(6, 8))
+    #expect(until([eyes, water]) == Self.at(6, 9))
+    let early = Reminder(
+      id: "x", title: "x", schedule: Schedule(kind: .interval, time: 7 * 60 + 30, until: 12 * 60))
+    #expect(until([water, early]) == Self.at(6, 7, 30))
+    let night = Reminder(
+      id: "n", title: "n", schedule: Schedule(kind: .interval, time: 22 * 60, until: 6 * 60))
+    #expect(until([night], at: Self.at(5, 23)) == Self.at(6, 22))
+    #expect(until([Self.weekly("a", time: 6 * 60)]) == Self.at(6, 8))
+    // 半夜 0:00 前后（评审 4）：23:59 点是明天的；0:01 点、今天的还没到，是今天的；今天的过了就是明天的
+    #expect(until([water], at: Self.at(5, 23, 59)) == Self.at(6, 9))
+    #expect(until([water], at: Self.at(6, 0, 1)) == Self.at(6, 9))
+    #expect(until([], at: Self.at(6, 7)) == Self.at(6, 8))
+    #expect(until([], at: Self.at(6, 8)) == Self.at(7, 8))
+    #expect(until([water], at: Self.at(6, 9, 30)) == Self.at(7, 8))
+    // 跨过半夜的那条今天 22:00 还没到：今天 22:00
+    #expect(until([night], at: Self.at(5, 15)) == Self.at(5, 22))
+  }
+
+  /// 全屏倒数完自己收起（E7）：出来之后有人碰过键盘鼠标才算知道了；一直没人碰、会话不在用户手里时，不是间隔类的挂到岛上；
+  /// 间隔类照旧算知道了、重新数（评审 1：「休息眼睛」照做的人正好 20 秒不碰键鼠，挂到岛上的话之后不再数）
+  @Test func fullScreenExpiryNeedsSomeoneThere() {
+    let once = Reminder(id: "o", title: "o", schedule: Schedule(kind: .once, date: Self.at(2, 9)))
+    let eyes = Reminder(
+      id: "e", title: "e", schedule: Schedule(kind: .interval, time: 0, until: 1440, every: 20))
+    let list = [once, Self.weekly("d"), eyes]
+    let ids = ["o", "d", "e"]
+    func pending(_ ids: [String], idle: TimeInterval, away: Bool = false) -> [String] {
+      ReminderCenter.unattended(ids, list: list, idle: idle, shown: 20, away: away)
+    }
+    #expect(pending(ids, idle: 3).isEmpty)
+    #expect(pending(ids, idle: 25) == ["o", "d"])
+    #expect(pending(ids, idle: 20) == ["o", "d"])
+    #expect(pending(ids, idle: 3, away: true) == ["o", "d"])
+    #expect(pending(["e"], idle: 25).isEmpty)
+    #expect(pending(["e"], idle: 3, away: true).isEmpty)
+  }
+
+  /// 过了点、此刻已经出了时段的间隔类不补响（评审 3：从状态屏出来、时钟往前跳、醒得晚），从现在数、交给下一个时段；
+  /// 时段里的照响；推过的照响（那是自己要的时刻）
+  @Test func lateIntervalOutsideWindowWaitsForNextWindow() {
+    let water = Reminder(
+      id: "w", title: "w",
+      schedule: Schedule(
+        kind: .interval, time: 9 * 60, until: 18 * 60, days: Schedule.workdays, every: 60))
+    var state = ReminderCheck.reconciled(ReminderState(), with: [water], now: Self.at(2, 9))
+    let anchors = ["w": Self.at(2, 16, 45)]  // 17:45 该响
+    func check(_ now: Date) -> ReminderCheck.Result {
+      ReminderCheck.check(
+        [water], state: state, anchors: anchors, showing: [], now: now, calendar: Self.calendar)
+    }
+    #expect(check(Self.at(2, 17, 50)).fire == ["w"])
+    let late = check(Self.at(2, 18, 30))
+    #expect(late.fire.isEmpty && late.rested == ["w"] && late.next == Self.at(3, 10))
+    state.snoozed["w"] = Self.at(2, 18, 5)
+    #expect(check(Self.at(2, 18, 30)).fire == ["w"])
+  }
+
+  /// 跨过半夜的时段（U10，评审 2）编码多一个 overnight：自己往返一致；别的编出来的字节和以前自动生成的一样；
+  /// 旧版本（不认识这个键）解了再编对不上，同步时整类停下，不会把它收拾成到半夜再推回来
+  @Test func overnightEncodingStopsOldVersions() throws {
+    let encoder = SyncRecords.encoder
+    let plain = [
+      Schedule(kind: .interval, days: Schedule.workdays), Schedule(kind: .weekly, time: 20 * 60),
+      Schedule(kind: .once, date: Self.at(5, 9)), Schedule(kind: .monthly, day: 31),
+      Schedule(kind: .interval, time: 0, until: 1440, every: 20),
+    ]
+    for schedule in plain.map(\.sanitized) {
+      let old = OldSchedule(
+        kind: schedule.kind.rawValue, date: schedule.date, time: schedule.time,
+        until: schedule.until, days: schedule.days, day: schedule.day, every: schedule.every)
+      #expect(try encoder.encode(schedule) == encoder.encode(old))
+    }
+    // 不是间隔类的没有时段：结束早于开始照旧收拾成到半夜（和以前一样）
+    #expect(Schedule(kind: .weekly, time: 20 * 60).sanitized.until == 1440)
+    let night = Schedule(kind: .interval, time: 22 * 60, until: 6 * 60, days: Schedule.workdays)
+      .sanitized
+    let json = String(decoding: try encoder.encode(night), as: UTF8.self)
+    #expect(json.contains(#""overnight":true"#))
+    #expect(SyncRecords.decodeExact(Schedule.self, from: json) == night)
+    #expect(SyncRecords.decodeExact(OldSchedule.self, from: json) == nil)
+    let reminder = Reminder(id: "n", title: "夜班", schedule: night)
+    let value = String(decoding: try encoder.encode(reminder), as: UTF8.self)
+    #expect(SyncRecords.decodeExact(Reminder.self, from: value) == reminder)
+  }
+
+  /// 跨过半夜的时段（U10）：22:00–6:00 存得下、算到第二天、归开始的那一天；页头不误报「比间隔还短」
+  @Test func windowCrossesMidnight() {
+    let night = Schedule(
+      kind: .interval, time: 22 * 60, until: 6 * 60, days: Schedule.workdays, every: 60)
+    #expect(night.sanitized == night)
+    #expect(night.windowMinutes == 480)
+    let next = { (anchor: Date) in night.next(fromAnchor: anchor, calendar: Self.calendar) }
+    // 周一 22:30 → 23:30；半夜接着数（周一开始的那段）；6:00 出了时段 → 当天 22:00 + 60
+    #expect(next(Self.at(2, 22, 30)) == Self.at(2, 23, 30))
+    #expect(next(Self.at(3, 0, 30)) == Self.at(3, 1, 30))
+    #expect(next(Self.at(3, 5, 30)) == Self.at(3, 23))
+    #expect(next(Self.at(3, 12)) == Self.at(3, 23))
+    // 周五晚上开始的那段到周六早上照响；周六晚上不响（周六没勾）：下一段是周一 22:00
+    #expect(next(Self.at(7, 2)) == Self.at(7, 3))
+    #expect(next(Self.at(7, 5, 30)) == Self.at(9, 23))
+    #expect(
+      night.window(containing: Self.at(7, 3), calendar: Self.calendar)
+        == Self.at(6, 22)..<Self.at(7, 6))
+    // 周一 0:00–6:00 是周日开始的那段（周日没勾）
+    #expect(night.window(containing: Self.at(9, 3), calendar: Self.calendar) == nil)
+    // 页头：8 小时、每 60 分钟不算「比间隔还短」；真的短的照报
+    var reminder = Reminder(id: "n", title: "夜班", schedule: night)
+    #expect(reminder.problem(now: Self.at(2, 8)) == nil)
+    reminder.schedule = Schedule(kind: .interval, time: 23 * 60 + 30, until: 30, every: 90)
+    #expect(reminder.problem(now: Self.at(2, 8)) == "这段时间比间隔还短，可能一次都不提醒")
+    // 收拾：结束和开始一样、0:00 都当到半夜
+    #expect(Schedule(kind: .interval, time: 9 * 60, until: 9 * 60).sanitized.until == 1440)
+    #expect(Schedule(kind: .interval, time: 9 * 60, until: 0).sanitized.until == 1440)
   }
 
   /// 同步（E3）：交出去的一条一条、顺序一条，落到另一台（空的偏好域）一个字不差；更新版本写的（多了字段）整个不落
@@ -769,17 +1128,23 @@ struct ReminderTests {
     #expect(result.fire == ["w"] && result.missed.isEmpty)
   }
 
-  /// 评审 5：系统时间往回调过，记在将来的时刻收回来
+  /// 评审 5 + 第五轮体检 E5：系统时间明显往回调过（超过 1 分钟），记在将来的处理时刻收回来，差几十秒的对时不动；
+  /// 推到的时刻只截掉实际推不到的（最远 65 分钟：倒数一小时以内 + 推后 5 分钟）——14:00 推后到 15:05 的一对时照旧 15:05
   @Test func clockMovedBackPullsStateIn() {
     let a = Self.weekly("a")
-    var state = Self.state(["a": Self.at(5, 9)], list: [a])
-    state.snoozed["a"] = Self.at(5, 9, 10)
-    state.snoozed["b"] = Self.at(2, 8, 10)
+    let b = Self.weekly("b")
     let now = Self.at(2, 8)
-    let pulled = state.pulledBack(now: now, maxSnooze: 30 * 60)
+    var state = Self.state(["a": Self.at(5, 9), "b": now.addingTimeInterval(30)], list: [a, b])
+    state.snoozed["a"] = Self.at(5, 9, 10)
+    state.snoozed["b"] = Self.at(2, 9, 5)
+    state.snoozed["c"] = Self.at(2, 8, 10)
+    #expect(ReminderCenter.farthestSnooze == 65 * 60)
+    let pulled = state.pulledBack(now: now, maxSnooze: ReminderCenter.farthestSnooze)
     #expect(pulled.marks["a"]?.at == now)
-    #expect(pulled.snoozed["a"] == Self.at(2, 8, 30))
-    #expect(pulled.snoozed["b"] == Self.at(2, 8, 10))
+    #expect(pulled.marks["b"]?.at == now.addingTimeInterval(30))
+    #expect(pulled.snoozed["a"] == Self.at(2, 9, 5))
+    #expect(pulled.snoozed["b"] == Self.at(2, 9, 5))
+    #expect(pulled.snoozed["c"] == Self.at(2, 8, 10))
   }
 
   /// 评审 4、6：时段比间隔还短的有橙字；不认识的时间种类不会变成「每天」
@@ -881,4 +1246,15 @@ struct ReminderTests {
       try JSONDecoder().decode(SettingsArchive.Value.self, from: JSONEncoder().encode(statuses))
         == statuses)
   }
+}
+
+/// 0.10.0 的提醒时间规则：自动生成的编解码、同样的字段顺序（overnightEncodingStopsOldVersions 拿它比字节、模拟旧版本往返）
+private nonisolated struct OldSchedule: Codable {
+  var kind: String
+  var date: Date
+  var time: Int
+  var until: Int
+  var days: [Int]
+  var day: Int
+  var every: Int
 }

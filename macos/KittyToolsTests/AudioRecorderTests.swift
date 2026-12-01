@@ -139,7 +139,7 @@ struct AudioRecorderTests {
     #expect(summary(nil, .discarded) == ["已放弃录音", "没有保存", "info"])
     #expect(summary(nil, .noMicrophoneAccess) == ["需要麦克风授权", "到 系统设置 › 麦克风 里打开", "warning"])
     // 第 6 批：录系统声音走录屏管线，开录报授权问题是屏幕录制
-    #expect(summary(nil, .denied) == ["需要「屏幕录制」授权", "录系统声音要用，授权后可能要重新打开本 App", "warning"])
+    #expect(summary(nil, .denied) == ["需要「屏幕录制」授权", "录系统声音要用", "warning"])
     // 音轨没能导出成 m4a：存的是 mp4，正常停也是警告（卡片上有文件，省掉文件名）
     let mp4 = URL(filePath: "/tmp/录音 2026-09-30 10.00.00.mp4")
     #expect(summary(mp4, .user) == ["已保存录音", "没能转成 m4a，存的是 mp4 · 1:05", "warning"])
@@ -366,6 +366,14 @@ struct AudioRecorderTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
   }
 
+  /// 待录条的临时 Esc（第五轮体检 A3 评审 3）：前台换到别的 App（不是打开时那个、也不是本 App）就注销
+  @Test func readyEscapeDropsWhenAnotherAppComesForward() {
+    #expect(AudioRecorder.dropsEscape(activated: 300, front: 200, own: 100))
+    #expect(!AudioRecorder.dropsEscape(activated: 200, front: 200, own: 100))
+    #expect(!AudioRecorder.dropsEscape(activated: 100, front: 200, own: 100))
+    #expect(AudioRecorder.dropsEscape(activated: 300, front: nil, own: 100))
+  }
+
   /// 音轨导出（第 6 批）：读不出音轨（坏文件）返回 nil、mp4 原样留着；闪退恢复遇到打不开的 mp4 照旧留在原地说路径。
   /// 存盘名的扩展名跟着文件走（没能导出时是「录音 ….mp4」）
   @Test func extractAudioKeepsBrokenMP4() async throws {
@@ -374,7 +382,7 @@ struct AudioRecorderTests {
     defer { try? FileManager.default.removeItem(at: folder) }
     let broken = folder.appending(path: "录音 \(UUID()).mp4")
     try Data("not a movie".utf8).write(to: broken)
-    #expect(await ScreenRecorder.extractAudio(from: broken) == nil)
+    #expect(await ScreenRecorder.extractAudio(from: [broken]) == nil)
     #expect(FileManager.default.fileExists(atPath: broken.path))
     #expect(
       !FileManager.default.fileExists(

@@ -35,6 +35,8 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
     /// 列表脚本给出的一条结果（目标是「脚本路径⏎第几条」）：↩ 粘贴 payload、⌘↩ / ⌘C 只复制；payload 是 nil 的（脚本标了不能选、
     /// 出错的那一行）按了只响提示音。写了 url / path 的（opens）↩ 打开，文件另有 ⌘↩ 在访达中显示、⌘Y 快速查看
     case scriptResult
+    /// 前台 App 的一个菜单项（第五轮体检 N3，MenuSearch；目标是「pid⏎位置」，菜单项本身在 menuItem 里）：↩ 执行它（不记使用）
+    case menuItem
 
     /// 只有这些记使用、能出现在「常用」里、能收藏
     var isRecorded: Bool { [.app, .action, .url, .path, .system, .script].contains(self) }
@@ -83,6 +85,8 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
   /// App：系统记的最近使用（Spotlight 的 kMDItemUsedDates 按天衰减求和，AppCatalog.systemUse）。只在启动器 / 启动台的
   /// 分数相同时用来排先后：刚装上本 App、还没在这里用过时，常用的 App 也排在前面（同 Alfred 没记录时看系统的使用日期）
   var systemUse = 0.0
+  /// 菜单项（.menuItem）：哪个 App 的哪一项、路径的搜索名；别的结果是 nil
+  var menuItem: MenuSearch.Entry?
 
   var id: String { kind.rawValue + "\n" + target }
 
@@ -96,15 +100,25 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
     var pinsHidden: Bool?
     var checksUpdates = false
     var recording: HotKeyAction?
+    /// 在录的那一段暂停着（issue #48：「暂停 / 继续录制」那一项叫「继续录制」）
+    var recordPaused = false
     /// 保持唤醒手动开着一段（那一项叫「停止保持唤醒」）
     var awake = false
     var statusPresets: [StatusPreset] = []
     var statusEntersFirst = false
+    /// 不遮屏、鼠标没拦着时正在的那个状态（菜单栏最上面「退出「X」」，issue #60 B6）；别的时候 nil
+    var statusExitTitle: String?
     var features = Set(Feature.allCases.filter(\.isAvailable))
 
-    /// 这一项正在进行（标题换成「停止…」）：录屏 / 录音在录、保持唤醒手动开着
+    /// 这一项正在进行（标题换成「停止…」）：录屏 / 录音在录、保持唤醒手动开着；暂停 / 继续录制是「暂停着」（叫「继续录制」）
     func isRunning(_ action: HotKeyAction) -> Bool {
-      recording == action || (action == .keepAwake && awake)
+      if action == .recordPause { return recordPaused }
+      return recording == action || (action == .keepAwake && awake)
+    }
+
+    /// 菜单栏、启动器、主界面列不列这一项：暂停 / 继续录制只在录屏 / 录音录着时列（快捷键页、速查表照常列：那里是设键的地方）
+    func lists(_ action: HotKeyAction) -> Bool {
+      action != .recordPause || recording != nil
     }
   }
 
@@ -119,7 +133,7 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
     var items: [LauncherItem] = []
     let extras = MenuExtra.allCases.filter { $0.isAvailable(state) }
     for section in HotKeyAction.visibleSections(enabled: state.features) {
-      for hotKey in section.actions where hotKey != .launcher {
+      for hotKey in section.actions where hotKey != .launcher && state.lists(hotKey) {
         if hotKey == .statusScreen {
           var statuses = state.statusPresets.map(statusPreset)
           if !statuses.isEmpty, state.statusEntersFirst { statuses[0].isFirstStatusPreset = true }
@@ -202,15 +216,20 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
     .clipboard: "Clipboard History", .selectionTranslate: "Selection Translate",
     .inputTranslate: "Translate Input", .translateReplace: "Translate Replace",
     .screenshotTranslate: "Screenshot Translate", .screenshot: "Screenshot Capture",
-    .screenshotLastRegion: "Capture Last Region", .recognizeText: "OCR Recognize Text QR",
+    .screenshotLastRegion: "Capture Last Region",
+    .delayedScreenshot: "Delayed Screenshot Timer Self-timer 延时 定时 倒计时",
+    .recognizeText: "OCR Recognize Text QR",
     .screenRecord: "Screen Recording Record Video",
     .audioRecord: "Audio Recording Record Voice Microphone",
+    .recordPause: "Pause Resume Recording 暂停录屏 继续录屏 暂停录音 继续录音",
     // 「钉图」：标题是「钉住剪贴板内容」，不放进来搜「钉图」找不到它（菜单里的另两项都叫「…钉图」）；剪贴板里的文字也能钉（issue #4），
     // 别家叫「贴图」
     .pinClipboard: "Pin Clipboard Image Text 钉图 贴图",
     // 「便签」：标题是「快速记一条」，不放进来搜「便签」找不到它（另两项标题里就有）
     .noteCapture: "Quick Note Capture 便签", .noteNew: "New Note", .noteAll: "All Notes",
     .noteDeck: "Notes on Screen Edge 便签 侧边",
+    // 产品体检 C7：搜「便签」「划词」「选中」都找得到
+    .noteFromSelection: "Note Selected Text Selection 便签 划词 选中 记成便签",
     // 第八族：搜「启动台」「launchpad」「应用」都找得到它（和现有的「启动器」是两个东西，名字分开）
     .launchpad: "Launchpad 启动台 应用",
     // 主界面（2026-10-29）：搜「全部功能」「功能」也找得到

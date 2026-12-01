@@ -58,6 +58,8 @@ import SwiftUI
   }
   /// 正在问「删掉这几条？」
   var deleting: [UUID] = []
+  /// 正在问「清空截图历史？」（网格底下那一行，issue #62）
+  var confirmsClear = false
   /// 缩略图重做好了要重画（改完标注那一下）：视图读它来建立依赖
   private(set) var redraws = 0
 
@@ -174,7 +176,11 @@ import SwiftUI
     var parts: [String] = []
     if let path = item.savedPath {
       let folder = (path as NSString).deletingLastPathComponent
-      parts.append(String(localized: "已存到「\(FileManager.default.displayName(atPath: folder))」"))
+      // 快速保存的文件夹读存下的名字，不在每次重画时去问（可能是卡住的网络盘，第五轮体检 P2）。
+      // ponytail: 另存为存到别处的那几条照旧在主线程上问文件夹名（每次重画），那个文件夹在卡住的网络盘上时会卡；升级路径：
+      // 存的那一刻把文件夹名一起记进历史（markSaved），这里只读
+      let name = ScreenshotOutput.folderName(of: URL(filePath: folder, directoryHint: .isDirectory))
+      parts.append(String(localized: "已存到「\(name)」"))
     }
     if !item.annotations.isEmpty {
       parts.append(String(localized: "\(item.annotations.count) 条标注"))
@@ -190,6 +196,8 @@ import SwiftUI
   func reveal(_ item: ShotHistory.Item) { ShotHistory.reveal(item, notice: actions.notice) }
 
   func open(_ item: ShotHistory.Item) { ShotHistory.open(item, notice: actions.notice) }
+
+  func trim(_ item: ShotHistory.Item) { ShotHistory.trim(item, notice: actions.notice) }
 
   /// 拖到别的 App 里去（同晾衣绳，见 ShotHistory.dragFile：截图拖现合成的成品、录制的拖一份克隆）。右边的大预览用它
   func dragProvider(for item: ShotHistory.Item) -> NSItemProvider {
@@ -375,6 +383,13 @@ import SwiftUI
     if let anchor, ids.contains(anchor) { self.anchor = picked.first }
     history.remove(ids)
   }
+
+  /// 清空整个历史（不看搜索和筛选；同 设置 › 截图 › 截图历史「现在清空…」）
+  func clear() {
+    picked = []
+    anchor = nil
+    history.clear()
+  }
 }
 
 /// 窗口本体：同全部便签窗口（正经窗口、记住大小位置、关掉时 leaveDockIfNoWindows）
@@ -435,7 +450,7 @@ import SwiftUI
       return true
     }
     guard flags == [.command, .shift],
-      event.charactersIgnoringModifiers?.lowercased() == "s",
+      event.typedKeyCode == kVK_ANSI_S,
       let item = model.selected, item.filePath == nil  // 录制的那几条没有「另存为」
     else { return false }
     model.actions.saveAs(item)

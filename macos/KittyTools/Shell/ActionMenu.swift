@@ -10,6 +10,15 @@
 import SwiftUI
 
 struct ActionMenu: View {
+  /// ↑↓ 换了选中：读屏开着时说出这一行（标题，说明；勾着的加「已选中」，带子列表的加「子菜单」；第五轮体检 A1）
+  static func announce(_ item: Item) {
+    let state =
+      item.submenu != nil
+      ? String(localized: "子菜单") : item.isChecked == true ? String(localized: "已选中") : nil
+    Island.announceSettled(
+      item.title, [item.detail, state].compactMap { $0 }.joined(separator: Island.comma))
+  }
+
   /// 一行：[✓] [图标] 标题 ⋯ 说明 快捷键 / ›
   struct Item: Identifiable {
     /// 同一个菜单里不能重复（默认取标题；标题可能撞，比如同名的来源 App 和收藏夹，就自己给）
@@ -144,11 +153,15 @@ struct ActionMenu: View {
     }
     .padding(.vertical, 5)
     .frame(width: Self.width)
-    .background(.regularMaterial, in: .rect(cornerRadius: Style.Radius.card, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: Style.Radius.card, style: .continuous).hairlineBorder()
-    )
-    .floatingShadow()
+    .floatingSurface(RoundedRectangle(cornerRadius: Style.Radius.card, style: .continuous)) {
+      $0.background(
+        .regularMaterial, in: .rect(cornerRadius: Style.Radius.card, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: Style.Radius.card, style: .continuous).hairlineBorder()
+      )
+      .floatingShadow()
+    }
     // 菜单上是箭头光标：它常盖在输入框上面（便签的正文、剪贴板的透镜），不垫这一块的话露出的是下面的 I 形
     .background { ArrowCursorArea() }
     // 转场绑在这里：调用方只要 if 显示 + 用动画改那个开关（出现 snap，减弱动态效果时只淡入）

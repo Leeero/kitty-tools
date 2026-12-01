@@ -4,12 +4,13 @@
 // 空查询时带「收藏」「常用」、文件搜索只输关键词时带「最近打开和下载的文件」分组标题；计算结果是 64 pt 的大数字卡；
 // 一块中性高亮在行间滑动（键盘 snap、连发不动画、点选 glide）；没选中的行悬停铺 fill.hover（HoverTracker，体检 B37）；
 // 选中的内置动作右侧多一组全局快捷键键帽（N10）；按住修饰键时选中行的副标题换成替代动作，按住 ⌘ 150 ms 后类型依次
-// 换成 ⌘1–9 键帽；系统命令上了膛（清倒废纸篓、全部退出、强制退出的第一下）时选中行副标题换成 systemRed 的「再按 ↩ …」。
+// 换成 ⌘1–9 键帽（从第一条看得见的行起编，第五轮体检 U9）；系统命令上了膛（清倒废纸篓、全部退出、强制退出的第一下）时
+// 选中行副标题换成 systemRed 的「再按 ↩ …」。
 // 行上右键是和 ⌘K 同一份动作（ActionContextMenu，体检 C8），VoiceOver 另有主动作、⌘↩、复制、收藏、移除几个动作。
 // 底栏 36（N8，对标 Raycast）：左边选中项的种类（16 pt 家族色块 + 种类名；收藏、移除常用时换成就地提示，移除带
 // 「撤销 ⌘Z」），右边「主动作 ↩」（品牌粉实心键帽）·「操作 ⌘K」，都能点；⌘K 动作菜单（共用 ActionMenu）锚在右下，
 // 开着时面板至少高到放得下它。没有图钉、齿轮（⌘, 照样开设置）。有新版本时左边种类后面常驻「更新到 x」（UpdateBarHint）。
-// 面板高度随行数伸缩（带动画），顶边不动。空搜索框里一行都没有时（没收藏、没用过，或关了「列出常用」）只剩搜索框（isBare）。
+// 面板高度随行数伸缩（带动画），顶边不动。空搜索框里一行都没有时（没收藏、没用过、系统也没记过用哪些 App，或关了「列出常用」）只剩搜索框（isBare）。
 // 状态和操作都在 LauncherModel。⌘Y 快速查看的预览卡（LauncherQuickLookView）也在这里。
 // 脚本命令（2026-11-07）：行图标是头部写的 emoji / SF 符号 / 图片，没写是命令家族紫的 terminal 色块，右侧「脚本」；
 // 从网上下载的脚本第一次跑之前，列表换成它的全文（ScriptReviewView：等宽字、能滚，上面一句写明以用户的身份运行、
@@ -31,6 +32,9 @@ struct LauncherPanelView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// 按住 ⌘ 超过 150 ms：类型标签换成键帽
   @State private var showsShortcuts = false
+  /// 最近一次显示键帽时从第几行起编（U9）：只在键帽显示着时跟上 model.shortcutBase，松开 ⌘ 时不清——键帽照这个编号
+  /// 淡出，不先跳回 ⌘(index+1)、淡出的错开也按它算
+  @State private var shortcutBase = 0
   /// 列表的滚动位置：选中跟随滚动按前缀和算目标 y（RevealsSelection），不按行 id 滚
   @State private var position = ScrollPosition()
 
@@ -113,7 +117,14 @@ struct LauncherPanelView: View {
         return
       }
       try? await Task.sleep(for: .milliseconds(150))
-      if !Task.isCancelled { showsShortcuts = true }
+      if !Task.isCancelled {
+        shortcutBase = model.shortcutBase
+        showsShortcuts = true
+      }
+    }
+    // 按住 ⌘ 时滚了列表：编号跟着第一条看得见的行走（没按住时不读，滚动不重画）
+    .onChange(of: showsShortcuts ? model.shortcutBase : nil) { _, base in
+      if let base { shortcutBase = base }
     }
   }
 
@@ -139,6 +150,20 @@ struct LauncherPanelView: View {
   static func offset(ofRow row: Int, in model: LauncherModel) -> CGFloat {
     CGFloat(model.groups.filter { $0.row <= row }.count) * groupHeight
       + model.results.prefix(row).map(rowHeight).reduce(0, +)
+  }
+
+  /// 第一条看得见的行（露出一半以上才算；纯函数，配单测）：top 是滚动区可见部分的顶在内容里的位置。
+  /// ⌘1 对的就是它（第五轮体检 U9）
+  static func firstVisibleRow(top: CGFloat, in model: LauncherModel) -> Int {
+    var y = inset
+    let headers = Set(model.groups.map(\.row))
+    for (row, item) in model.results.enumerated() {
+      if headers.contains(row) { y += groupHeight }
+      let height = rowHeight(item)
+      if y + height / 2 > top { return row }
+      y += height
+    }
+    return 0
   }
 
   /// 选中跟随滚动要露出来的区间（滚动内容坐标，含四周内缩）：第 row 行；它是一组的第一行时连分组标题一起
@@ -204,7 +229,7 @@ struct LauncherPanelView: View {
       CommandTextField(
         text: model.showsActions ? $model.actionQuery : $model.query,
         placeholder: model.showsActions
-          ? String(localized: "搜索操作") : String(localized: "搜索 App、网址、命令或文件"), fontSize: 20,
+          ? String(localized: "搜索操作") : String(localized: "搜索 App、算式；空格开头搜文件"), fontSize: 20,
         romanOnly: romanInput, onCommand: model.handleCommand)
     }
   }
@@ -213,6 +238,9 @@ struct LauncherPanelView: View {
     ScrollView {
       LazyVStack(spacing: 0) {
         let groups = model.groups
+        let base = shortcutBase
+        // 多选时（拍板 3A）：能勾的行首一个勾选圆，不能勾的留同样宽的空位，图标还是一条竖线
+        let checked = Set(model.checked)
         ForEach(Array(model.results.enumerated()), id: \.element.rowID) { index, item in
           if let group = groups.first(where: { $0.row == index }) {
             groupHeader(group)
@@ -222,17 +250,22 @@ struct LauncherPanelView: View {
           } label: {
             let isSelected = index == model.selection
             LauncherRow(
-              item: item, index: index, showsShortcut: showsShortcuts && index < 9,
+              item: item, number: index - base,
+              showsShortcut: showsShortcuts && (0..<9).contains(index - base),
               isSelected: isSelected, isArmed: model.isArmed(item),
               alternate: isSelected ? model.alternateSubtitle(for: item) : nil,
-              hotKey: isSelected ? item.hotKeyAction.flatMap(model.boundHotKey)?.display : nil
+              hotKey: isSelected ? item.hotKeyAction.flatMap(model.boundHotKey)?.display : nil,
+              check: checked.isEmpty
+                ? nil
+                : !model.isCheckable(item)
+                  ? .blank : checked.contains(item.id) ? .checked : .unchecked
             )
             .frame(height: rowHeight(item))
             .contentShape(.rect)
           }
           .buttonStyle(.plain)
           // 右键和 ⌘K 同一份动作（体检 C8）；包成视图：菜单打开时才算，不在每次画行时建一遍
-          .contextMenu { ActionContextMenu { model.actions(for: item) } }
+          .contextMenu { ActionContextMenu { model.contextActions(for: item) } }
           .accessibilityActions { accessibilityActions(for: item) }
         }
       }
@@ -240,6 +273,13 @@ struct LauncherPanelView: View {
       .padding(Self.inset)
     }
     .scrollIndicators(.automatic)
+    // ⌘1–9 从第一条看得见的行起编（U9）：记下滚到哪了；列表被空状态换掉时回顶（新建的列表从顶上开始）
+    .onScrollGeometryChange(for: CGFloat.self) {
+      $0.visibleRect.minY
+    } action: { _, top in
+      model.listTop = top
+    }
+    .onDisappear { model.listTop = 0 }
     // 选中跟随滚动（共用 ListReveal，第 10 批）：选中换了、或结果换了都重新露出选中行。新结果时选中回到第 0 行，
     // 露出第 0 行（连分组标题）就是回到顶部；文件结果后续批次保留了用户选的那行时露出那行。上下都留一格内缩
     .modifier(
@@ -255,7 +295,7 @@ struct LauncherPanelView: View {
   private func groupHeader(_ group: LauncherModel.Group) -> some View {
     Text(group.title)
       .font(.system(size: 11, weight: .semibold))
-      .foregroundStyle(.tertiary)
+      .foregroundStyle(Style.metaText)
       .padding(.leading, 10)
       .padding(.bottom, 2)
       .frame(
@@ -357,9 +397,11 @@ struct LauncherPanelView: View {
 
   /// 看脚本全文时的底栏：左边写这是什么，右边「运行 ↩」「返回 Esc」
   @ViewBuilder private var reviewBar: some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 10) {
       KindTile(
-        symbol: "exclamationmark.shield.fill", color: Color(nsColor: .systemOrange), size: 16)
+        symbol: "exclamationmark.shield.fill", color: Color(nsColor: .systemOrange), size: 16
+      )
+      .frame(width: 24)
       Text("从网上下载的脚本").foregroundStyle(.secondary)
     }
     .accessibilityElement(children: .combine)
@@ -386,8 +428,9 @@ struct LauncherPanelView: View {
 
   /// 全文输出那一页的底栏：跑完是「粘贴 ↩」「复制 ⌘C」「返回 Esc」，还在跑时只有「停止 Esc」
   @ViewBuilder private func outputBar(_ output: LauncherModel.ScriptOutput) -> some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 10) {
       KindTile(symbol: "terminal.fill", color: Style.Family.command, size: 16)
+        .frame(width: 24)
       Text("脚本输出").foregroundStyle(.secondary)
     }
     .accessibilityElement(children: .combine)
@@ -442,9 +485,28 @@ struct LauncherPanelView: View {
         .transition(reduceMotion ? .opacity : AnyTransition(.blurReplace))
         .id(notice)
     }
-    if let selected = model.selectedItem, model.notice == nil {
-      HStack(spacing: 8) {
+    let checkedCount = model.checkedItems.count
+    if checkedCount > 0, model.notice == nil {
+      // 多选：左边「已选 N 个」（只算看得见的勾），「取消 Esc」
+      HStack(spacing: 12) {
+        Text("已选 \(checkedCount) 个").foregroundStyle(.secondary).lineLimit(1)
+        Button {
+          model.checked = []
+        } label: {
+          HStack(spacing: 6) {
+            Text("取消").lineLimit(1)
+            KeyCap("Esc")
+          }
+          .contentShape(.rect)
+        }
+        .accessibilityLabel("取消多选")
+      }
+      .transition(reduceMotion ? .opacity : AnyTransition(.blurReplace))
+    } else if let selected = model.selectedItem, model.notice == nil {
+      // 色块放进和行图标一样宽的格子、间距同行：中心对上结果行的图标那一列，字对上行的标题（产品体检 V7）
+      HStack(spacing: 10) {
         KindTile(symbol: selected.familySymbol, color: selected.familyColor, size: 16)
+          .frame(width: 24)
         Text(selected.kindTitle).foregroundStyle(.secondary)
       }
       .accessibilityElement(children: .combine)
@@ -453,7 +515,23 @@ struct LauncherPanelView: View {
     // 有新版本：种类后面常驻「更新到 x」（没有选中项时也在）；就地提示出来时让开
     if model.notice == nil { UpdateBarHint { model.hidePanel() } }
     Spacer(minLength: 8)
-    if let selected = model.selectedItem {
+    if checkedCount > 0 {
+      let primary = String(localized: model.checkedPrimaryTitle)
+      Button(action: { model.runChecked() }) {
+        HStack(spacing: 6) {
+          Text(primary)
+          KeyCap("↩", primary: true).accessibilityHidden(true)
+        }
+      }
+      .accessibilityLabel(primary)
+      Button(action: model.toggleActions) {
+        HStack(spacing: 6) {
+          Text("操作")
+          KeyCap("⌘K")
+        }
+      }
+      .accessibilityLabel("操作")
+    } else if let selected = model.selectedItem {
       let primary = String(localized: model.primaryAction(for: selected).title)
       // 等着再按一次确认、强制退出：字和 ↩ 键帽换危险色（mac-whisker §3「危险色」）
       let danger = model.isDangerous(selected, commandKey: false)
@@ -612,7 +690,8 @@ struct LauncherQuickLookView: View {
 
 private struct LauncherRow: View {
   let item: LauncherItem
-  let index: Int
+  /// ⌘N 的 N − 1：从第一条看得见的行起编（U9）；看不见数字的行可能是负的
+  let number: Int
   let showsShortcut: Bool
   let isSelected: Bool
   /// 不可撤销的系统命令等着再按一次：副标题（确认提示）用危险色（Style.danger，和 macOS 的破坏性按钮同色）
@@ -621,12 +700,28 @@ private struct LauncherRow: View {
   let alternate: String?
   /// 选中的内置动作当前的全局快捷键（N10，没设就是 nil）
   let hotKey: String?
+  /// 多选（拍板 3A，同剪贴板面板）时行首那一格；nil = 不在多选
+  var check: CheckMark? = nil
+
+  enum CheckMark {
+    case unchecked, checked
+    /// 这一行不能勾：留同样宽的空位，图标还是一条竖线
+    case blank
+  }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// 悬停（没选中的行铺 fill.hover，0.10 s 淡入；浮层不激活本 App，SwiftUI 的 onHover 不可靠，用 HoverTracker）
   @State private var hovered = false
 
   var body: some View {
     HStack(spacing: 10) {
+      if let check {
+        Image(systemName: check == .checked ? "checkmark.circle.fill" : "circle")
+          .font(.system(size: 15))
+          .foregroundStyle(check == .checked ? Style.brand : .secondary)
+          .contentTransition(.symbolEffect(.replace))
+          .opacity(check == .blank ? 0 : 1)
+          .accessibilityHidden(true)
+      }
       icon
       if item.kind == .calculation {
         if let alternate {
@@ -664,18 +759,22 @@ private struct LauncherRow: View {
             )
             .lineLimit(1)
             .truncationMode(.middle)
+            // 长标题把它挤到只剩半个字时至少留出「历…」那么宽（U9）
+            .frame(minWidth: 44, alignment: .leading)
         }
       }
       Spacer(minLength: 8)
+      // 行尾的快捷键和类型标签不被压缩（U9：长网页标题会把它们挤没），挤的是标题和副标题
       if let hotKey, !showsShortcut {
-        KeyCombo(hotKey).accessibilityLabel("快捷键 \(hotKey)")
+        KeyCombo(hotKey).fixedSize().accessibilityLabel("快捷键 \(hotKey)")
       }
-      kind
+      kind.fixedSize()
     }
     .padding(.horizontal, 10)
     .frame(maxHeight: .infinity)
     .background(
-      hovered && !isSelected ? Style.hoverFill : .clear,
+      check == .checked
+        ? Style.brand.opacity(0.14) : hovered && !isSelected ? Style.hoverFill : .clear,
       in: .rect(cornerRadius: Style.Radius.card, style: .continuous)
     )
     .background {
@@ -683,6 +782,7 @@ private struct LauncherRow: View {
     }
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .accessibilityValue(check == .checked ? String(localized: "已勾选") : "")
   }
 
   @ViewBuilder private var icon: some View {
@@ -692,6 +792,9 @@ private struct LauncherRow: View {
     } else if item.contentType?.conforms(to: .volume) == true {
       // 宗卷（eject 列出来的）：磁盘色块，不读宗卷本身取图标（按类型取是个文件夹，读宗卷可能要授权）
       KindTile(symbol: item.tileSymbol, color: item.familyColor)
+    } else if item.kind == .path, item.contentType?.conforms(to: .application) != false {
+      // 路径的行里的 App、不知道类型的（收藏、常用还原出来的）：按路径取图标，在主线程外读
+      PathIcon(path: item.target, type: item.contentType)
     } else if let type = item.contentType {
       Image(nsImage: LauncherIcons.icon(for: type)).resizable().frame(width: 24, height: 24)
     } else if item.kind == .app || item.kind == .path,
@@ -700,6 +803,9 @@ private struct LauncherRow: View {
       Image(nsImage: image).resizable().frame(width: 24, height: 24)
     } else if let path = item.process?.app?.path, let image = LauncherIcons.icon(for: path) {
       // port 列的程序坞 App：它自己的图标（列的时候已经从 NSRunningApplication 放进缓存，不读 App 包）
+      Image(nsImage: image).resizable().frame(width: 24, height: 24)
+    } else if let path = item.menuItem?.appPath, let image = LauncherIcons.icon(for: path) {
+      // 前台 App 的菜单项（N3）：那个 App 的图标
       Image(nsImage: image).resizable().frame(width: 24, height: 24)
     } else if item.isSettingsPane,
       let image = LauncherIcons.icon(for: AppCatalog.systemSettingsPath)
@@ -721,15 +827,15 @@ private struct LauncherRow: View {
     ZStack(alignment: .trailing) {
       Text(item.kindTitle)
         .font(.system(size: 12))
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(Style.metaText)
         .opacity(showsShortcut ? 0 : 1)
-      KeyCap("⌘\(index + 1)")
+      KeyCap("⌘\(number + 1)")
         .opacity(showsShortcut ? 1 : 0)
         .scaleEffect(showsShortcut ? 1 : 0.9)
     }
     .animation(
       reduceMotion
-        ? .easeOut(duration: 0.12) : .easeOut(duration: 0.12).delay(Double(index) * 0.015),
+        ? .easeOut(duration: 0.12) : .easeOut(duration: 0.12).delay(Double(max(number, 0)) * 0.015),
       value: showsShortcut)
   }
 }
@@ -756,7 +862,8 @@ extension LauncherItem {
     case .prompt where target.hasPrefix(LauncherModel.awakePrefix): SettingsPage.keepAwake.symbol
     case .calculation: "equal"
     case .path where contentType?.conforms(to: .volume) == true: "externaldrive.fill"
-    case .prompt where target == FileSearch.accessTarget: "lock.open.fill"
+    case .prompt where LauncherModel.accessTargets.contains(target): "lock.open.fill"
+    case .prompt where target == FileSearch.spotlightTarget: "gearshape.fill"
     case .prompt where target.hasPrefix("file-"): "doc.text.magnifyingglass"
     case .prompt where target.hasPrefix("system-"):
       SystemCommands.Verb(rawValue: String(target.dropFirst("system-".count)))?.symbol ?? "power"
@@ -764,6 +871,7 @@ extension LauncherItem {
     case .prompt where target == ExchangeRates.promptTarget: "equal"
     case .prompt where target.hasPrefix(ExchangeRates.suggestionPrefix): "banknote"
     case .search, .prompt: "magnifyingglass"
+    case .menuItem: "filemenu.and.selection"
     default: symbol
     }
   }
@@ -804,17 +912,21 @@ extension LauncherItem {
     case .url where isSettingsPane: Style.Family.general
     case .url: Style.Family.url
     // 配置 / 授权问题用橙色（Whisker §3 语义色）
-    case .prompt where target == FileSearch.accessTarget: Color(nsColor: .systemOrange)
-    case .prompt where target.hasPrefix("file-"): Style.Family.general
+    case .prompt where LauncherModel.accessTargets.contains(target): Color(nsColor: .systemOrange)
+    case .prompt where target.hasPrefix("file-") || target == FileSearch.spotlightTarget:
+      Style.Family.general
     case .search, .prompt: Style.Family.search
     case .calculation: Style.Family.keyboard
     case .clip: Style.Family.clipboard
     case .app, .path: Style.Family.general
+    // 菜单项归 App 快捷键插件：它的家族色
+    case .menuItem: Style.Family.keyboard
     }
   }
 
-  /// 行右侧的类型、底栏左边的种类名（显式 key：「提醒」「翻译」「设置」这些短词在别处是页名，英文是复数 / 别的说法）
-  fileprivate var kindTitle: String {
+  /// 行右侧的类型、底栏左边的种类名、键盘换选中时的播报（显式 key：「提醒」「翻译」「设置」这些短词在别处是页名，
+  /// 英文是复数 / 别的说法）
+  var kindTitle: String {
     switch kind {
     case .app: String(localized: "launcher.kind.app", defaultValue: "应用", comment: "启动器行右侧的类型")
     case .path where contentType?.conforms(to: .volume) == true:
@@ -834,10 +946,10 @@ extension LauncherItem {
       String(localized: "launcher.kind.translate", defaultValue: "翻译", comment: "启动器行右侧的类型")
     case .prompt where target == "translate-fy":
       String(localized: "launcher.kind.translate", defaultValue: "翻译", comment: "启动器行右侧的类型")
-    case .url where isSettingsPane:
+    case .url where isSettingsPane, .prompt where target == FileSearch.spotlightTarget:
       String(localized: "launcher.kind.settings", defaultValue: "设置", comment: "启动器行右侧的类型")
     case .url: String(localized: "launcher.kind.url", defaultValue: "网址", comment: "启动器行右侧的类型")
-    case .prompt where target == FileSearch.accessTarget:
+    case .prompt where LauncherModel.accessTargets.contains(target):
       String(localized: "launcher.kind.access", defaultValue: "授权", comment: "启动器行右侧的类型")
     case .prompt where target == ExchangeRates.promptTarget:
       String(localized: "launcher.kind.rates", defaultValue: "汇率", comment: "启动器行右侧的类型")
@@ -874,6 +986,8 @@ extension LauncherItem {
       }
     case .script:
       String(localized: "launcher.kind.script", defaultValue: "脚本", comment: "启动器行右侧的类型")
+    case .menuItem:
+      String(localized: "launcher.kind.menuItem", defaultValue: "菜单项", comment: "启动器行右侧的类型")
     }
   }
 }
@@ -908,6 +1022,42 @@ enum LauncherIcons {
     let image = NSWorkspace.shared.icon(forFile: path)
     cache.setObject(image, forKey: path as NSString)
     return image
+  }
+
+  /// 按路径取图标，在主线程外读（路径可能在卡住的网络盘上，2026-11-18）；不在了是 nil
+  static func load(_ path: String) async -> NSImage? {
+    if let cached = cache.object(forKey: path as NSString) { return cached }
+    guard let picture = await render(path) else { return nil }
+    let image = NSImage(cgImage: picture, size: NSSize(width: 24, height: 24))
+    cache.setObject(image, forKey: path as NSString)
+    return image
+  }
+
+  /// 主线程外读一个文件的图标、画成 48 像素见方（24 点 × 2 倍屏）。NSWorkspace 的取图标文档写明哪个线程都能调
+  /// （启动台在后台画图标同理；mac-native §3「缩略图」一类）
+  @concurrent nonisolated static func render(_ path: String) async -> CGImage? {
+    guard FileManager.default.fileExists(atPath: path) else { return nil }
+    var rect = CGRect(x: 0, y: 0, width: 48, height: 48)
+    return NSWorkspace.shared.icon(forFile: path).cgImage(
+      forProposedRect: &rect, context: nil, hints: nil)
+  }
+}
+
+/// 按路径取的图标：先放类型图标（没有类型是普通文件的），主线程外读到了再换上
+private struct PathIcon: View {
+  let path: String
+  let type: UTType?
+  @State private var loaded: (path: String, image: NSImage)?
+
+  var body: some View {
+    let image =
+      loaded?.path == path
+      ? loaded?.image : LauncherIcons.cache.object(forKey: path as NSString)
+    Image(nsImage: image ?? LauncherIcons.icon(for: type ?? .data))
+      .resizable().frame(width: 24, height: 24)
+      .task(id: path) {
+        if let image = await LauncherIcons.load(path) { loaded = (path, image) }
+      }
   }
 }
 

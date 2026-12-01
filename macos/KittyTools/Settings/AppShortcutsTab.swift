@@ -29,6 +29,7 @@ struct AppShortcutsTab: View {
           Text("只按着这一个键、不按别的键；按着时按了别的键、点了鼠标就不弹")
         }
         .gated(by: .appShortcuts)
+        .settingsAnchor(.appShortcutsHold)
         // 导入的文件写了别的值时选择器显示成 ⌘（同读的地方）
         Picker(
           selection: Binding {
@@ -48,6 +49,7 @@ struct AppShortcutsTab: View {
         }
         .gated(by: .appShortcuts)
         .disabled(!hold)
+        .settingsAnchor(.appShortcutsKey)
         // 导入的文件写了别的数时选择器显示成 1 秒（同读的地方）
         Picker(
           "按住多久",
@@ -63,17 +65,19 @@ struct AppShortcutsTab: View {
         }
         .gated(by: .appShortcuts)
         .disabled(!hold)
+        .settingsAnchor(.appShortcutsDelay)
       } header: {
-        Text("App 快捷键")
-      } footer: {
-        SectionFootnote(
-          "弹出前台 App 菜单栏里的全部快捷键，按菜单分组。按着那个键再按别的键，这一下照常给 App、面板收起；松开就收起。只列 App 菜单里的快捷键，网页和编辑器里自己定义的看不到。"
+        InfoHeader(
+          "App 快捷键",
+          info:
+            "弹出前台 App 菜单栏里的全部快捷键，按菜单分组。按着那个键再按别的键，这一下照常给 App、面板收起；松开就收起。只列 App 菜单里的快捷键，网页和编辑器里自己定义的看不到。"
         )
       }
       permissions(at: .bottom)
       PluginAboutSection(plugin: .appShortcuts)
     }
     .formStyle(.grouped)
+    .settingsScrollTarget()
   }
 
   /// 键的名字（键盘上印的那个，中英一样，不翻）

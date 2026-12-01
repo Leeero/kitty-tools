@@ -86,10 +86,10 @@ enum WhatsNew {
     Entry(
       id: "interface-language", version: "0.10.0", feature: nil, page: .general,
       section: GeneralTab.languageLabel),
-    // 0.10.0 另有 设置 › 截图「也认网页里的元素」（截图识别元素第三轮，拨过算看过）
+    // 0.10.0 另有 设置 › 截图「也认网页里的元素」（截图识别元素第三轮，拨过算看过；0.10.1 设置改版并进高级里的「悬停时识别」）
     Entry(
       id: "screenshot-web-elements", version: "0.10.0", feature: .screenshot, page: .screenshot,
-      section: "也认网页里的元素"),
+      section: "悬停时识别"),
     // 0.10.0 的四个新插件（插件页改版 E1）：没添加时在「全部插件」那一行、侧栏「全部插件」上标，添加了算碰过；四个算一个
     Entry(
       id: "plugin-keep-awake", version: "0.10.0", feature: nil, page: .plugins, plugin: .keepAwake),
@@ -102,6 +102,48 @@ enum WhatsNew {
     Entry(
       id: "plugin-app-shortcuts", version: "0.10.0", feature: nil, page: .plugins,
       plugin: .appShortcuts),
+    // 0.10.1：延时截图（新动作：菜单、主界面、快捷键，用过一次算看过）、设置 › 访达右键「在访达里用 ⌘X 剪切、⌘V 移动」
+    // （拨过算看过）、设置 › 翻译 › 查词与朗读「朗读速度」（选过一档算看过；推进行跟着挂，SettingsItem.subpageIsNew）。
+    // 设置改版和搜索落到行（整个设置窗都变了，挂哪都不对）、讲解外文句子和附加要求（在每个大模型服务的详情里，列表上没有一处能挂）、
+    // 启动器路径模式和搜菜单项（打字就出来，没有入口）、窗口截图的阴影（截图 › 高级里的一行，改样子）不标，交给更新日志
+    Entry(
+      id: "delayed-screenshot", version: "0.10.1", feature: .screenshot,
+      actions: [.delayedScreenshot]),
+    Entry(
+      id: "finder-keys", version: "0.10.1", feature: .finderMenu, page: .finderMenu,
+      section: "在访达里用 ⌘X 剪切、⌘V 移动"),
+    Entry(
+      id: "speech-speed", version: "0.10.1", feature: .translate, page: .translate,
+      section: "朗读速度"),
+    // 0.10.2：设置 › 截图「截图圆角」（拖过算看过）——升上来以后截出来的图默认就是圆角、四角透明，标出来让人知道在哪调。
+    // 剪贴板图片行、空格放大预览、空闲释放识字模型（都在面板里或「高级…」里，默认样子就看得到 / 没变）、App 快捷键面板改版、
+    // 安全输入的小锁和录键提醒（改样子、修问题）不标，交给更新日志
+    Entry(
+      id: "screenshot-corner-radius", version: "0.10.2", feature: .screenshot, page: .screenshot,
+      section: "截图圆角"),
+    // 0.10.3：新插件「键位映射」（没添加时在侧栏「插件」那一行标，添加了算碰过）、剪贴板的片段展开和新的全局动作
+    // 「暂停 / 继续录制」（不设默认快捷键，录制时菜单、主界面、快捷键页标，用过一次算看过）。启动台「隐藏的 App」
+    // （推进行没接「新」）、录屏暂停本身（HUD 上的按钮）、美化与提速（改样子、提速）不标，交给更新日志
+    // 片段展开（11-24 起是剪贴板的一项，不是插件）：设置 › 剪贴板「打关键词展开片段」那一行标，拨过、存过一个关键词算看过
+    Entry(
+      id: "snippet-expand", version: "0.10.3", feature: .clipboard, page: .clipboard,
+      section: "打关键词展开片段"),
+    Entry(
+      id: "plugin-key-remapping", version: "0.10.3", feature: nil, page: .plugins,
+      plugin: .keyRemapping),
+    Entry(id: "record-pause", version: "0.10.3", feature: .record, actions: [.recordPause]),
+    // 0.10.4 不标：钉图捏合缩放、⌘ 滚动调透明度（手势）、访达右键的新格式和选项（在访达的右键菜单里）、哔哩哔哩 Index
+    // （设置 › 翻译「+」菜单里的一项，列表上没有一处能挂）、App 内更新接国内镜像、识字要等时的说明都没有能挂「新」的入口，
+    // 交给更新日志
+    // 0.10.5：设置 › 通用 › 菜单栏（主界面能藏能排、放启动器命令：推进行挂，在那一页藏过 / 排过 / 换过图标或分组算看过，
+    // issue #60）和新插件「触控板手势」（issue #59，没添加时在侧栏「插件」那一行标）。不遮屏样式和自带的「清洁键盘」（状态屏的
+    // 列表里一行，没有能挂「新」的地方）、右键菜单改短、端口 / IP 原地展开（点了才看得到）不标，交给更新日志
+    Entry(
+      id: "home-layout", version: "0.10.5", feature: nil, page: .general,
+      section: SettingsSubpage.generalMenuBar.title),
+    Entry(
+      id: "plugin-trackpad-gestures", version: "0.10.5", feature: nil, page: .plugins,
+      plugin: .trackpadGestures),
   ]
 
   /// 一版最多标几个（拍板 B1：标多了到处都是「新」，等于没标）。同一版的几个新插件算一个：都只标在「全部插件」一处
@@ -192,9 +234,15 @@ enum WhatsNew {
     entries.contains { ids.contains($0.id) && $0.page == page }
   }
 
-  /// 「全部插件」里这个插件的那一行要不要标
+  /// 插件页里这个插件的那一行要不要标：新插件本身，或者它自己那一页里有新东西（2026-11-23 插件侧栏改版 N3：插件的页不在侧栏、
+  /// 从这一行推进，标在页里的新功能从外面也要看得到）
   static func marks(plugin: Feature, in ids: Set<String>) -> Bool {
-    entries.contains { ids.contains($0.id) && $0.plugin == plugin }
+    entries.contains { ids.contains($0.id) && ($0.plugin == plugin || $0.page == plugin.page) }
+  }
+
+  /// 侧栏「插件」那一行要不要标（N3）：插件页自己的（新插件），加上各插件页里的
+  static func marksPlugins(in ids: Set<String>) -> Bool {
+    entries.contains { ids.contains($0.id) && $0.page?.sidebarPage == .plugins }
   }
 
   /// 设置页里这一节要不要标（按 key 比）

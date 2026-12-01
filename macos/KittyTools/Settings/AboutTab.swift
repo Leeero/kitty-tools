@@ -1,11 +1,13 @@
 // 设置 › 关于（Whisker 品牌页）：128 pt 大图标（点一下摇一摇，悬停时跟着指针 3D 倾斜 ≤ 6°）+ 26 pt 圆体字标 +
 // 版本胶囊 + 应用内更新（Updater：检查更新、发现新版本时「更新并重新打开」、下载中「取消」、自动检查开关）+ 更新日志时间线
 // （随包分发的 changelog.json，最新版在前；只展开当前版本，别的折叠成一行、点了才排它的条目——2026-11-05 用户报全部展开太长、
-// 滚动卡）；可以重看欢迎引导；「反馈问题」（第四轮体检 X14）打开 GitHub 上新建问题的页面，只预填版本号、芯片和系统版本，
-// 不带任何用户数据（feedbackURL，纯函数）。更新后第一次启动不再自动打开这一页，只由刘海岛说
+// 滚动卡）；可以重看欢迎引导；「反馈问题」（第四轮体检 X14）打开 GitHub 上新建问题的页面，预填环境信息（版本、芯片、系统、语言、
+// 开着的功能和插件），不带任何用户数据（feedbackURL / environment，纯函数）；旁边「拷贝环境信息」把同一份写进剪贴板（产品体检 P3：
+// 打不开 GitHub、没有账号的贴到哪里都行），闪退后岛上的「反馈」也走 feedbackURL（P2，另带崩溃线程的前几帧）；更新那一组多一个
+// 「抢先体验」（P1，也认预发布）。更新后第一次启动不再自动打开这一页，只由刘海岛说
 // 「已更新到 x」+ 本版摘要（AppDelegate 比较 lastSeenVersion，体检 A29），全文在这里。
-// 页面最底下两行小字是素材和参考产品的出处（状态屏的动画表情、便签参考的 Noty，都是 MIT，许可要求随包带着许可全文；
-// mac-whisker §11）。
+// 页面最底下三行小字是素材和参考产品的出处（状态屏的动画表情、便签参考的 Noty、触控板手势改写自的 Trackpad Edges，都是 MIT，
+// 许可要求随包带着许可全文；mac-whisker §11）。
 
 import SwiftUI
 
@@ -49,6 +51,9 @@ struct AboutTab: View {
   var showOnboarding: () -> Void = {}
   @AppStorage(Prefs.updateAutoCheck) private var autoCheck = true
   @AppStorage(Prefs.updateInstallOnQuit) private var installOnQuit = true
+  @AppStorage(Prefs.updateEarlyAccess) private var earlyAccess = false
+  /// 「拷贝环境信息」之后说一声（截图自检里没有）
+  @Environment(Island.self) private var island: Island?
 
   static let version =
     Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -95,7 +100,13 @@ struct AboutTab: View {
             Button("打开发布页") { NSWorkspace.shared.open(Updater.releasesPage) }
             Button("重看欢迎引导", action: showOnboarding)
             Button("反馈问题") { NSWorkspace.shared.open(Self.feedbackURL()) }
-              .help("在 GitHub 上新建一个问题（只预填版本号和系统版本）")
+              .help("在 GitHub 上新建一个问题（预填环境信息）")
+            // P3：打不开 GitHub、没有账号的，拷下来贴到哪里都行
+            Button("拷贝环境信息") {
+              Paster.write(string: Self.environment(), record: true)
+              island?.show("已拷贝环境信息")
+            }
+            .help("版本、芯片、系统、语言和开着的功能")
           }
           .buttonStyle(.plain).foregroundStyle(Style.brandInk).pointerStyle(.link)
           .font(.callout)
@@ -122,25 +133,66 @@ struct AboutTab: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
+    .settingsScrollTarget()
   }
 
-  /// 「反馈问题」（X14）：GitHub 新建问题的页面，标题「[macOS 版本] 」，正文是版本、芯片、系统版本和两行要填的。
+  /// 环境信息（产品体检 P3「拷贝环境信息」；「反馈问题」和闪退后的「反馈」预填的也是它，同一个函数拼）：版本（构建号、
+  /// Release / Dev）、芯片、系统、界面语言、开着的功能和添加了的插件（写 id，不跟界面语言变）。不带路径、用户名、密钥、服务地址
+  /// （纯函数，配单测）
+  static func environment(
+    version: String = version, build: String = Self.build ?? "-",
+    channel: String = Bundle.main.bundleIdentifier == Updater.bundleID ? "Release" : "Dev",
+    system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
+    chip: String = Self.chip,
+    language: String = Bundle.main.preferredLocalizations.first ?? "zh-Hans",
+    features: Set<Feature> = Feature.enabled
+  ) -> String {
+    let os = "macOS \(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
+    func ids(plugins: Bool) -> String {
+      let on = Feature.allCases.filter { features.contains($0) && $0.isPlugin == plugins }
+      return on.isEmpty ? "-" : on.map(\.rawValue).joined(separator: ", ")
+    }
+    return [
+      String(localized: "版本：Kitty Tools \(version)（\(build)，\(channel)）"),
+      String(localized: "芯片：\(chip)"),
+      String(localized: "系统：\(os)"),
+      String(localized: "语言：\(language)"),
+      String(localized: "功能：\(ids(plugins: false))"),
+      String(localized: "插件：\(ids(plugins: true))"),
+    ].joined(separator: "\n")
+  }
+
+  /// 反馈页的网址最长多少字（GitHub 新建问题的网址超过 8 KB 左右就不收；汉字编码后一个占 9 个字）
+  static let maxURLLength = 6000
+
+  /// 「反馈问题」（X14）：GitHub 新建问题的页面，标题「[macOS 版本] 」，正文是环境信息（environment）和两行要填的。
+  /// 闪退后的「反馈」（P2）标题写上异常，正文另带闪退的那一版和崩溃线程的前几帧；网址太长时帧从后往前砍到 maxURLLength 以内。
   /// 只有这几样，不带剪贴板、原文、路径、日志（纯函数，配单测）
   static func feedbackURL(
-    version: String = version,
-    system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
-    chip: String = Self.chip
+    version: String = version, environment: String = Self.environment(),
+    crash: CrashReport.Summary? = nil
   ) -> URL {
-    let os = "macOS \(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
-    let body = String(
-      localized:
-        "版本：Kitty Tools \(version)（\(chip)）\n系统：\(os)\n\n遇到了什么：\n\n怎么能重现：\n")
-    var components = URLComponents(string: "https://github.com/YyAdnBug/kitty-tools/issues/new")!
-    components.queryItems = [
-      URLQueryItem(name: "title", value: "[macOS \(version)] "),
-      URLQueryItem(name: "body", value: body),
-    ]
-    return components.url!
+    var frames = crash?.frames ?? []
+    while true {
+      var body = environment + "\n\n"
+      if let crash {
+        body += String(localized: "闪退：\(crash.exception)，版本 \(crash.version)") + "\n"
+        if !frames.isEmpty { body += "```\n" + frames.joined(separator: "\n") + "\n```\n" }
+        body += String(localized: "完整的崩溃报告在访达里选中了，改成 .txt 就能拖进来") + "\n\n"
+      }
+      body += String(localized: "遇到了什么：\n\n怎么能重现：\n")
+      var components = URLComponents(string: "https://github.com/YyAdnBug/kitty-tools/issues/new")!
+      components.queryItems = [
+        URLQueryItem(name: "title", value: "[macOS \(version)] \(crash?.exception ?? "")"),
+        URLQueryItem(name: "body", value: body),
+      ]
+      // 查询串里的「+」GitHub 当成空格（帧里的「符号 + 偏移」）
+      components.percentEncodedQuery = components.percentEncodedQuery?
+        .replacingOccurrences(of: "+", with: "%2B")
+      let url = components.url!
+      if frames.isEmpty || url.absoluteString.count <= maxURLLength { return url }
+      frames.removeLast()
+    }
   }
 
   /// 这份 App 跑在什么芯片上（Intel 上自己编的是 x86_64）
@@ -152,11 +204,12 @@ struct AboutTab: View {
     #endif
   }
 
-  /// 素材和参考产品的出处：更新日志下面两行小字，每行后面跟着打开随包那份许可全文的链接
+  /// 素材和参考产品的出处：更新日志下面几行小字，每行后面跟着打开随包那份许可全文的链接
   private var credits: some View {
     VStack(alignment: .leading, spacing: 4) {
       credit(Self.emojiCredit, license: "status-emoji-LICENSE")
       credit(Self.noteCredit, license: "notes-LICENSE")
+      credit(Self.trackpadCredit, license: "trackpad-gestures-LICENSE")
     }
     .font(.caption)
     .padding(.top, 4)
@@ -174,6 +227,7 @@ struct AboutTab: View {
 
   static let emojiCredit: LocalizedStringResource = "状态屏的动画表情来自 Microsoft Fluent Emoji（MIT 许可）"
   static let noteCredit: LocalizedStringResource = "便签的交互参考了 Noty（MIT 许可）"
+  static let trackpadCredit: LocalizedStringResource = "触控板手势的识别改写自 Trackpad Edges（MIT 许可）"
 
   /// 版本胶囊下面的更新状态。强调色只给「现在该操作的」：有新版本时的「更新并重新打开」；其余是文字链接
   private func updateRow(_ updater: Updater) -> some View {
@@ -199,13 +253,22 @@ struct AboutTab: View {
           } else {
             Text("有新版本 \(release.version)")
           }
-          Button("更新并重新打开") { Task { await updater.install(.page) } }
-            .buttonStyle(BrandButtonStyle())
-            .disabled(updater.blocker != nil)
-          if let blocker = updater.blocker {
-            Text(blocker).foregroundStyle(.secondary)
+          if updater.obstacle != nil {
+            // 这份 App 原地换不了（E10）：只给发布页，原因写在下面一行
+            // 主按钮不让压窄（fixedSize）：屏外量出来的理想宽度差一点，原来会被截成「到发布页…」「Update and Relaun…」
+            Button("到发布页下载") { updater.openPage(release) }
+              .buttonStyle(BrandButtonStyle())
+              .fixedSize()
           } else {
-            link("更新内容") { NSWorkspace.shared.open(release.page) }
+            Button("更新并重新打开") { Task { await updater.install(.page) } }
+              .buttonStyle(BrandButtonStyle())
+              .fixedSize()
+              .disabled(updater.blocker != nil)
+            if let blocker = updater.blocker {
+              Text(blocker).foregroundStyle(.secondary)
+            } else {
+              link("更新内容") { NSWorkspace.shared.open(release.page) }
+            }
           }
           link("跳过这个版本") { updater.skip() }
         case .installing(let release):
@@ -228,21 +291,50 @@ struct AboutTab: View {
           .foregroundStyle(.secondary)
           link("现在重新打开") { NSApp.terminate(nil) }
         case .failed(let message):
-          Text(message).foregroundStyle(Color(nsColor: .systemRed))
-            .lineLimit(1).truncationMode(.tail)
-          link("重试") { await updater.check(.page) }
+          // 话长（限流、到发布页下载那半句）就折行写全（E10），悬停也看得到；两边留出页边（只给这一种，别的状态那一行不挤）
+          HStack(spacing: 8) {
+            Text(message).foregroundStyle(Color(nsColor: .systemRed))
+              .multilineTextAlignment(.center)
+              .fixedSize(horizontal: false, vertical: true)
+              .help(message)
+            link("重试") { await updater.check(.page) }
+          }
+          .padding(.horizontal, 28)
         }
       }
       .font(.callout)
-      // 定高：有按钮和只有文字的状态一样高，切换时下面的内容不跳
-      .frame(height: 24)
+      // 定高：有按钮和只有文字的状态一样高，切换时下面的内容不跳（检查失败的话长时折行、撑高）
+      .frame(minHeight: 24)
       .animation(Style.Motion.settle.animation(), value: updater.state)
+      // 有新版本却换不了 / 上一次没装上（E10）：原因写全，多行
+      if case .available(let release) = updater.state, release.version != updater.skipped,
+        let note = updater.obstacle?.reason ?? updater.failure?.message
+      {
+        Text(note)
+          .font(.callout)
+          .foregroundStyle(
+            updater.obstacle == nil
+              ? AnyShapeStyle(Color(nsColor: .systemRed)) : AnyShapeStyle(.secondary)
+          )
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 28)
+      }
       // 两行竖排（英文并排一行放不下）
       VStack(alignment: .leading, spacing: 6) {
         Toggle("自动检查更新", isOn: $autoCheck)
+          .settingsAnchor(.aboutAutoCheck)
         // X11：查到新版本就在后台下好，退出时装上（下次打开就是新版）
         Toggle("在后台下载新版本，退出时安装", isOn: $installOnQuit)
           .onChange(of: installOnQuit) { updater.installOnQuitChanged() }
+          .settingsAnchor(.aboutInstallOnQuit)
+        // 产品体检 P1：也认预发布。拨了之后的收起、重查在 Updater.defaultsChanged（同步、导入改的也走那里）
+        Toggle(isOn: $earlyAccess) {
+          Text("抢先体验")
+          // 勾选框不在表单里，副标题自己画成表单里那样（11 pt，比标题淡一档）
+          Text("先收到还没正式发布的版本").font(.system(size: 11)).foregroundStyle(.tertiary)
+        }
+        .settingsAnchor(.aboutEarlyAccess)
       }
       .toggleStyle(.checkbox)
       .font(.callout)
@@ -258,7 +350,8 @@ struct AboutTab: View {
   }
 }
 
-/// 品牌大图标：点一下摇一摇（KeyframeAnimator），悬停时跟着指针 3D 倾斜（最多 6°）；减弱动态效果时都不做
+/// 品牌大图标（关于页、欢迎引导）：点一下摇一摇（KeyframeAnimator），悬停时跟着指针 3D 倾斜（最多 6°）；减弱动态效果时都不做。
+/// 读屏是一张图片
 struct BrandIcon: View {
   let size: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -301,6 +394,9 @@ struct BrandIcon: View {
       }
     }
     .accessibilityLabel("Kitty Tools 图标")
+    // 点一下只是摇一摇：读屏当图片读，不当按钮（第五轮体检 A4③）
+    .accessibilityRemoveTraits(.isButton)
+    .accessibilityAddTraits(.isImage)
   }
 }
 

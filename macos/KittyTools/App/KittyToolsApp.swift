@@ -1,12 +1,14 @@
 // 应用入口：@main。菜单栏图标和菜单是 AppKit 的 NSStatusItem（StatusItem，AppDelegate 启动时建：D 阶段要给图标做动效，
 // MenuBarExtra 拿不到它的 NSStatusItem）。这里保留一个不插入菜单栏的 MenuBarExtra 当唯一的 scene：
 // 用 SwiftUI 的生命周期，采用普通应用策略（.regular）时显示系统主菜单（编辑菜单里的拷贝粘贴等；显示菜单里加了设置窗的
-// 「返回 ⌘[」；App 菜单的「关于 Kitty Tools」换成自己的品牌关于页，和菜单栏的「关于」是同一个；没有帮助文档，去掉帮助项）。
+// 「返回 ⌘[」；App 菜单的「关于 Kitty Tools」换成自己的品牌关于页，和菜单栏的「关于」是同一个；App 菜单有「设置… ⌘,」、
+// 帮助菜单只留「快捷键速查表」（第五轮体检 U4：设置窗、截图历史在前台时 ⌘, 也开设置；帮助菜单在，系统的「搜索菜单」也就在）。
 // macOS 26 默认在 SwiftUI 启动前设为 .regular、程序坞图标常驻（避免运行中切换策略后浮层丢键盘；设置 › 通用能关）。
 // 其他系统仍按 LSUIElement 启动，只在普通窗口打开时显示 Dock 图标。
 // 真正的入口是 Main：带 --ocr 起的是剪贴板后台识字的子进程（OCR.recognizeTextInHelper），只识字、写标准输出、退出，
 // 不启动 SwiftUI / NSApplication（没有菜单栏图标、热键，不碰偏好 / 数据库 / 钥匙串，也不走单实例检查）。
 // 它只肯识本 App 数据目录的 images 和临时目录里的图（OCR.helperRoots：参数是信任边界）。
+// --prepare-ocr 则只用内存里的合成图预热找码和识字模型，不接受路径。
 
 import AppKit
 import SwiftUI
@@ -19,8 +21,12 @@ enum Main {
       // 识字是异步的：主线程交给 dispatchMain 转着，识完直接 exit
       Task { exit(await OCR.runHelper(image)) }
       dispatchMain()
+    case .prepare:
+      Task { exit(await OCR.warmForegroundModels() ? 0 : 1) }
+      dispatchMain()
     case .usage:
-      FileHandle.standardError.write(Data("用法：\(OCR.helperFlag) <图片路径>\n".utf8))
+      FileHandle.standardError.write(
+        Data("用法：\(OCR.helperFlag) <图片路径> | \(OCR.prepareFlag)\n".utf8))
       exit(2)
     case nil:
       // AppKit 会缓存原生提示的初始延迟，创建 NSApplication 前注册；单位毫秒，只在本进程生效。
@@ -54,7 +60,14 @@ struct KittyToolsApp: App {
       CommandGroup(replacing: .appInfo) {
         Button("关于 Kitty Tools") { appDelegate.showSettings(page: .about) }
       }
-      CommandGroup(replacing: .help) {}
+      // 只有 MenuBarExtra 一个 scene，SwiftUI 不会自己加「设置…」；窗口自己的 ⌘,（全部便签窗口开便签页）先到，照旧
+      CommandGroup(replacing: .appSettings) {
+        Button("设置…") { appDelegate.run(.settings) }
+          .keyboardShortcut(",")
+      }
+      CommandGroup(replacing: .help) {
+        Button("快捷键速查表") { appDelegate.run(.shortcuts) }
+      }
     }
   }
 }

@@ -2,7 +2,7 @@
 // 右键 / ⌘Y「复制」只复制被点的那条、菜单开着时过滤框的编辑键、⌘K 与右键同一份动作表（分节、子列表、按类型的动作）、
 // 共用的菜单过滤（拼音前缀）、钉到屏幕的位置、复制路径、拖出去的剪贴板条目、对话框能否保存、⌘Y 里的纯文本复制、
 // 判定「行标题已显示全」的条目在行里真的没被截断（把行画在屏外窗口里比像素）、行右侧的字停在行的右边线上、
-// 缩略图缓存的记账和大卡档的丢弃。
+// 缩略图缓存的记账和大卡档的丢弃、搜索框空着时空格开关放大预览。
 // 用内存库 + 临时目录，不碰真实数据；不跑会真的打开网址 / 文件、弹面板的动作。
 
 import AppKit
@@ -45,6 +45,15 @@ struct ClipboardPanelTests {
 
   /// JSON 默认美化（体检 A10）：换条目不复位，一次呼出里点过「原文」就一直看原文，收起面板（reset）才回到美化；
   /// 美化结果按条目缓存，编辑正文后清掉
+  /// 刚改过搜索词（不到 0.2 s）：结果变了时面板高度直接到位（美化与提速 P3）；停下来之后的变化照常动画
+  @Test func typingResizesInstantly() {
+    let gap = LauncherModel.typingGap
+    #expect(ClipboardPanelModel.isTyping(100, now: 100.01))
+    #expect(ClipboardPanelModel.isTyping(100, now: 100 + gap / 2))
+    #expect(!ClipboardPanelModel.isTyping(100, now: 100 + gap))
+    #expect(!ClipboardPanelModel.isTyping(0, now: 100))
+  }
+
   @Test func jsonPrettyByDefault() throws {
     let (model, _) = try makeModel([#"{"b":1,"a":[2]}"#, "普通文本", #"{"x":true}"#])
     let json = try item(model, #"{"b":1,"a":[2]}"#)
@@ -241,9 +250,9 @@ struct ClipboardPanelTests {
     #expect(
       menu.map(\.title) == [
         "粘贴", "仅复制", "打开链接", "钉到屏幕", "翻译", "放大预览", "收藏", "放进新收藏夹…", "存为片段", "备注…", "编辑内容…",
-        "删除",
+        "删除", "清空普通历史…",
       ])
-    #expect(menu.map(\.section) == [0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3])
+    #expect(menu.map(\.section) == [0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 4])
     #expect(menu.first { $0.title == "打开链接" }?.shortcut == "⌘O")
     #expect(menu.first { $0.title == "翻译" }?.shortcut == "⌘T")
     #expect(menu.last?.isDestructive == true)
@@ -276,6 +285,39 @@ struct ClipboardPanelTests {
     #expect(batch.first?.title == "依次粘贴")
     #expect(batch.contains { $0.title == "钉到屏幕" })
     #expect(!batch.contains { $0.title == "备注…" || $0.title == "放大预览" })
+  }
+
+  /// ⌘K / 右键最后一节的「清空普通历史…」（issue #62）：只在「全部」范围、还有普通历史时给；先开确认卡，Esc 取消，
+  /// ↩ 清空——收藏、片段留着，撤销栈先提交（之前删掉的那批也找不回来），勾选跟着清掉
+  @Test func clearsOrdinaryHistory() throws {
+    let (model, store) = try makeModel(["一", "二", "三", "四"])
+    store.toggleFavorite([try item(model, "一").id])
+    store.markSnippet(try item(model, "二").id)
+    let ordinary = try item(model, "三")
+    func clearAction(_ item: ClipItem) -> ActionMenu.Item? {
+      model.actions(for: item, targets: [item]).first { $0.title == "清空普通历史…" }
+    }
+    let action = try #require(clearAction(ordinary))
+    #expect(action.isDestructive && action.section == 4)
+    // 收藏 / 片段范围里不给（清的不是这一页上的东西）
+    model.scope = .favorites
+    #expect(clearAction(try item(model, "一")) == nil)
+    model.scope = .all
+    // 删掉一条（进撤销栈）再清空：Esc 只关确认卡，什么都不删
+    model.delete([try item(model, "四").id])
+    model.multiSelection = [ordinary.id, try item(model, "一").id]
+    action.run()
+    #expect(model.isConfirmingClear)
+    #expect(model.handleCommand(#selector(NSResponder.cancelOperation(_:))))
+    #expect(model.dialog == nil && store.items.count == 3)
+    action.run()
+    #expect(model.handleCommand(#selector(NSResponder.insertNewline(_:))))
+    #expect(model.dialog == nil && model.toast == nil)
+    #expect(Set(store.items.compactMap(\.text)) == ["一", "二"])
+    #expect(!store.canUndo)
+    #expect(model.multiSelection == [try item(model, "一").id])
+    // 只剩收藏和片段：不再给
+    #expect(clearAction(try item(model, "一")) == nil)
   }
 
   /// 文字条目也能钉到屏幕（2026-11-05，排成卡片，同「钉住剪贴板内容」）：只有空白的文字、文件不钉；
@@ -620,11 +662,107 @@ struct ClipboardPanelTests {
     }
   }
 
-  /// 速查表跟着按键走：剪贴板组里有 ⌘T ⌘O ⌘R ⌥⌘C
+  /// 速查表跟着按键走：剪贴板组里有 ⌘T ⌘O ⌘R ⌥⌘C，放大预览是空格和 ⌘Y
   @Test func cheatSheetListsNewKeys() throws {
     let clipboard = try #require(ShortcutsSheet.groups.first { $0.title.key == "剪贴板" })
     let keys = Set(clipboard.entries.flatMap(\.keys))
     #expect(keys.isSuperset(of: ["⌘T", "⌘O", "⌘R", "⌥⌘C"]))
+    #expect(clipboard.entries.contains { $0.keys == [String(localized: "空格"), "⌘Y"] })
+  }
+
+  /// 空格开预览（2026-11-20）：只认往空着的框里打的一个空格——半角、全角（中文 / 日文输入法没在组字时上屏的）都算；
+  /// 在组字（选字的空格由输入法用掉，这里只会看到确认的字）、带 ⌘⌃⌥⇧（⌘V 粘进来的、⇧空格）、不止一个字的都不算；
+  /// 当前事件不是按键（输入法晚一拍上屏）也算
+  @Test func loneSpaceOnly() {
+    typealias Field = CommandTextField
+    #expect(Field.isLoneSpace(" ", composing: false, modifiers: []))
+    #expect(Field.isLoneSpace("\u{3000}", composing: false, modifiers: []))
+    #expect(Field.isLoneSpace(" ", composing: false, modifiers: [.capsLock, .function]))
+    #expect(Field.isLoneSpace(" ", composing: false, modifiers: nil))
+    #expect(!Field.isLoneSpace(" ", composing: true, modifiers: []))
+    #expect(!Field.isLoneSpace(" ", composing: false, modifiers: .command))
+    #expect(!Field.isLoneSpace(" ", composing: false, modifiers: .shift))
+    #expect(!Field.isLoneSpace("你", composing: false, modifiers: []))
+    #expect(!Field.isLoneSpace("  ", composing: false, modifiers: []))
+    #expect(!Field.isLoneSpace("a", composing: false, modifiers: []))
+  }
+
+  /// 搜索框的空格接到 onSpace：框原来空着、打了一个空格 → 交给它，它接了框退回空的、绑定不变；它不接、或框里原来有字，
+  /// 空格照常进框。按下的那一下（不带修饰键的空格）传进去：controlTextDidChange 读 NSApp.currentEvent，全量跑时那是
+  /// 别的测试留下的事件，带 ⌘ 的按键会让三条都不过
+  @Test func spaceReachesHandlerOnlyFromEmptyField() throws {
+    let space = try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false,
+        keyCode: UInt16(kVK_Space)))
+    final class Box { var text = "" }
+    let box = Box()
+    var handled = true
+    var calls = 0
+    let field = NSTextField()
+    let coordinator = CommandTextField(
+      text: Binding(get: { box.text }, set: { box.text = $0 }), placeholder: "",
+      onSpace: {
+        calls += 1
+        return handled
+      }
+    ).makeCoordinator()
+    func type(_ text: String) {
+      field.stringValue = text
+      coordinator.textChanged(in: field, event: space)
+    }
+    type(" ")
+    #expect(calls == 1 && field.stringValue.isEmpty && box.text.isEmpty)
+    handled = false
+    type(" ")
+    #expect(calls == 2 && box.text == " ")
+    box.text = "ab"
+    type("ab ")
+    #expect(calls == 2 && box.text == "ab ")
+  }
+
+  /// 空格同 ⌘Y 开关放大预览；筛选 / 操作面板开着（框里是过滤词）、对话框开着时交还输入框。
+  /// ⌘K 里「放大预览」写这时按得动的键：搜索框空着是空格，有字时是 ⌘Y
+  @Test func spaceTogglesQuickLook() throws {
+    let (model, _) = try makeModel(["一", "二"])
+    var opened = 0
+    var closed = 0
+    model.openQuickLook = { opened += 1 }
+    model.closeQuickLook = { _ in closed += 1 }
+    let first = try item(model, "一")
+    model.select(first)
+    #expect(model.handleSpace() && model.isQuickLooking && opened == 1)
+    #expect(model.handleSpace() && !model.isQuickLooking && closed == 1)
+    model.palette = .actions
+    #expect(!model.handleSpace() && !model.isQuickLooking)
+    model.palette = nil
+    model.dialog = .newSnippet
+    #expect(!model.handleSpace() && !model.isQuickLooking)
+    model.dialog = nil
+    let preview = { model.actions(for: first, targets: [first]).first { $0.title == "放大预览" } }
+    #expect(preview()?.shortcut == String(localized: "空格"))
+    model.query = "一"
+    #expect(preview()?.shortcut == "⌘Y")
+  }
+
+  /// 点进大卡里选字后（焦点在只读正文里）空格收回大卡；带修饰键的、按住不放的连发不算
+  @Test func spaceInCardText() throws {
+    let textView = CopyPlainTextView(frame: .zero)
+    var spaces = 0
+    textView.onSpace = { spaces += 1 }
+    func press(_ flags: NSEvent.ModifierFlags = [], repeated: Bool = false) throws {
+      textView.keyDown(
+        with: try #require(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: repeated,
+            keyCode: UInt16(kVK_Space))))
+    }
+    try press()
+    try press(repeated: true)
+    try press(.option)
+    #expect(spaces == 1)
   }
 
   /// ClipRowView.showsWholeText 认可的标题，行里真的没被截断（它的宽度预算照着行的布局写，行的布局改了这里先失败）：
@@ -750,10 +888,40 @@ struct ClipboardPanelTests {
     #expect(ThumbnailView.cache(for: ThumbnailView.lensPixel) === ThumbnailView.previews)
     #expect(ThumbnailView.cache(for: ThumbnailView.cardPixel) === ThumbnailView.previews)
     #expect(ThumbnailView.icons.countLimit == ThumbnailView.iconCount)
+    #expect(ThumbnailView.icons.totalCostLimit == ThumbnailView.iconBytes)
     #expect(ThumbnailView.previews.totalCostLimit == ThumbnailView.previewBytes)
+    // 图片行的图（按框算的那一档）都进行里的缓存：最大的一档也比透镜小
+    #expect(ThumbnailView.rowPixelCap < ThumbnailView.lensPixel)
+    #expect(ThumbnailView.cache(for: ThumbnailView.rowPixelCap) === ThumbnailView.icons)
+    // 300 张画过的图片行的图（整屏截图 148 × 96，两份）放不下：按字节先封顶
+    #expect(
+      ThumbnailView.cost(width: 148, height: 96) * ThumbnailView.iconCount > ThumbnailView.iconBytes
+    )
     let card = ThumbnailView.cost(width: ThumbnailView.cardPixel, height: ThumbnailView.cardPixel)
     let lens = ThumbnailView.cost(width: ThumbnailView.lensPixel, height: ThumbnailView.lensPixel)
     #expect(card + lens <= ThumbnailView.previewBytes)
+  }
+
+  /// 图片行的图要多大（rowPixel）：按 2x 正好盖住框（高 48、宽按比例夹在 36–240，填满裁切），比例极端的封顶
+  @Test func rowPicturePixels() {
+    func pixel(_ width: Int, _ height: Int) -> Int {
+      ThumbnailView.rowPixel(for: .init(width: width, height: height, byteCount: 0, sha256: ""))
+    }
+    // 整屏截图 2940 × 1912：框 73.8 × 48，缩成 148 × 96
+    #expect(pixel(2940, 1912) == 148)
+    // 手机截图 1179 × 2556：框夹到最窄 36，宽要 72 → 长边 157
+    #expect(pixel(1179, 2556) == 157)
+    // 横幅 2400 × 480：框夹到最宽 240，宽要 480
+    #expect(pixel(2400, 480) == 480)
+    // 长截图 1179 × 6000 还在上限内；1:30 的封顶 640
+    #expect(pixel(1179, 6000) == 367)
+    #expect(pixel(1000, 30000) == ThumbnailView.rowPixelCap)
+    // 不知道尺寸：按行图标那一档
+    #expect(ThumbnailView.rowPixel(for: nil) == ThumbnailView.iconPixel)
+    // 展开的框同原来透镜里的图：高 108、宽 60–360
+    let wide = ClipItem.ImageInfo(width: 2400, height: 480, byteCount: 0, sha256: "")
+    #expect(ClipRowView.pictureSize(wide, expanded: true) == CGSize(width: 360, height: 108))
+    #expect(ClipRowView.pictureSize(wide, expanded: false) == CGSize(width: 240, height: 48))
   }
 
   /// ⌘Y 大卡放掉时只丢大卡那一档（dropCards）：透镜、行图标还在缓存里（再取是同一个对象），大卡档要重新生成
@@ -796,5 +964,22 @@ struct ClipboardPanelTests {
     #expect(ThumbnailView.cardKeys.contains(cardKey))
     ThumbnailView.dropCards()
     #expect(!ThumbnailView.cardKeys.contains(cardKey))
+  }
+
+  /// 第五轮体检 U8：只按一个收藏夹筛、里面一条都没有时是「这个收藏夹还是空的」，有搜索词、别的筛选或收藏夹里有东西时不是
+  @Test func emptyCollection() throws {
+    let (model, store) = try makeModel(["一", "二"])
+    let group = try #require(store.createGroup(named: "空的"))
+    #expect(!model.isEmptyGroup)
+    model.groupFilter = .group(group.id)
+    #expect(model.visibleItems.isEmpty && model.isEmptyGroup && model.isFiltered)
+    model.query = "一"
+    #expect(!model.isEmptyGroup)
+    model.query = ""
+    model.scope = .snippets
+    #expect(!model.isEmptyGroup)
+    model.scope = .all
+    store.assign([try item(model, "一").id], to: group.id)
+    #expect(!model.isEmptyGroup && model.visibleItems.map(\.text) == ["一"])
   }
 }

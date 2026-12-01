@@ -62,9 +62,10 @@ import Observation
   /// 只给变了的重编，每次整个换成这次的）
   @ObservationIgnored private var syncEncoded: [String: (clip: SyncedClip, text: String?)] = [:]
 
+  /// keyword（片段展开，2026-11-22）排在最后：旧版本（0.10.x）的读写都写明列名、碰不到它，打开新库照常能用
   private static let columns = """
     id, kind, text, file_paths, image_width, image_height, image_bytes, image_sha256, ocr_text,
-    rich_type, source_name, source_bundle_id, copied_at, favorite, snippet, note, group_id
+    rich_type, source_name, source_bundle_id, copied_at, favorite, snippet, note, group_id, keyword
     """
 
   init(db: Database, images: ImageStore) throws {
@@ -78,7 +79,7 @@ import Observation
         ocr_text TEXT, rich_type TEXT, rich_data BLOB, source_name TEXT, source_bundle_id TEXT,
         copied_at REAL NOT NULL, -- Date.timeIntervalSinceReferenceDate，读写无精度损失
         favorite INTEGER NOT NULL DEFAULT 0,
-        snippet INTEGER NOT NULL DEFAULT 0, note TEXT, group_id TEXT)
+        snippet INTEGER NOT NULL DEFAULT 0, note TEXT, group_id TEXT, keyword TEXT)
       """)
     try db.execute("CREATE INDEX IF NOT EXISTS clips_copied_at ON clips(copied_at DESC)")
     try db.execute(
@@ -92,8 +93,13 @@ import Observation
   }
 
   /// 旧库升级（幂等，每次启动都跑）：clip_groups 补 position 列（按创建时间排好）；
-  /// 分组并进收藏（体检 A1）：已归组的条目都是收藏
+  /// 分组并进收藏（体检 A1）：已归组的条目都是收藏；clips 补 keyword 列（片段展开，2026-11-22；不升 user_version，
+  /// 旧版本打开照常读写，它的 UPDATE、同步的 ON CONFLICT 都只动写明的列，关键词留着）
   static func migrate(_ db: Database) throws {
+    let clipColumns = try db.query("PRAGMA table_info(clips)") { $0.text(1) }
+    if !clipColumns.contains("keyword") {
+      try db.execute("ALTER TABLE clips ADD COLUMN keyword TEXT")
+    }
     let columns = try db.query("PRAGMA table_info(clip_groups)") { $0.text(1) }
     if !columns.contains("position") {
       try db.transaction {
@@ -196,6 +202,13 @@ import Observation
     record(item)
   }
 
+  /// 片段 {clipboard:N}：历史第 N 条文本（按全部历史、不看筛选，跳过图片、文件和片段：片段是模板不是复制来的字，刚粘过的
+  /// 片段排在最前，不跳过的话 {clipboard:1} 会取到它自己）。剪贴板面板的粘贴、片段展开都用它
+  func historyText(_ n: Int) -> String? {
+    guard n > 0 else { return nil }
+    return items.lazy.filter { $0.kind == .text && !$0.isSnippet }.dropFirst(n - 1).first?.text
+  }
+
   /// 粘贴过的条目挪到最前
   func bump(_ id: UUID) {
     guard let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -248,13 +261,14 @@ import Observation
       assign(Set(members), to: group.id)
     case .unretained(let before):
       let groupIDs = Set(groups.map(\.id))
-      for old in before {
-        update([old.id]) { item in
-          item.favorite = old.favorite
-          item.isSnippet = old.isSnippet
-          // 期间收藏夹被删掉（没撤销）就留在默认收藏
-          item.groupID = old.groupID.flatMap { groupIDs.contains($0) ? $0 : nil }
-        }
+      // 一个事务改回去（第五轮体检 P4：全选 500 条取消收藏再 ⌘Z，原来是 500 次落盘）
+      let old = Dictionary(before.map { ($0.id, $0) }) { first, _ in first }
+      update(Set(old.keys)) { item in
+        guard let was = old[item.id] else { return }
+        item.favorite = was.favorite
+        item.isSnippet = was.isSnippet
+        // 期间收藏夹被删掉（没撤销）就留在默认收藏
+        item.groupID = was.groupID.flatMap { groupIDs.contains($0) ? $0 : nil }
       }
     }
     return last
@@ -279,7 +293,7 @@ import Observation
     return nil
   }
 
-  /// 改条目的可编辑字段并落库（正文、收藏、备注、片段、收藏夹）。正文改了就丢掉格式
+  /// 改条目的可编辑字段并落库（正文、收藏、备注、片段、收藏夹、关键词）。正文改了就丢掉格式
   /// 几条一起改时一个事务写下去（全选后批量收藏、移到收藏夹：逐条提交的话每条落一次盘，第四轮体检 F4①）
   func update(_ ids: Set<UUID>, _ change: (inout ClipItem) -> Void) {
     var changed: [ClipItem] = []
@@ -299,11 +313,11 @@ import Observation
   private func saveEdits(_ item: ClipItem) throws {
     try db.execute(
       """
-      UPDATE clips SET text = ?, favorite = ?, note = ?, snippet = ?, group_id = ?, rich_type = ?,
-        rich_data = CASE WHEN ? IS NULL THEN NULL ELSE rich_data END WHERE id = ?
+      UPDATE clips SET text = ?, favorite = ?, note = ?, snippet = ?, group_id = ?, keyword = ?,
+        rich_type = ?, rich_data = CASE WHEN ? IS NULL THEN NULL ELSE rich_data END WHERE id = ?
       """,
       [
-        item.text, item.favorite, item.note, item.isSnippet, item.groupID?.uuidString,
+        item.text, item.favorite, item.note, item.isSnippet, item.groupID?.uuidString, item.keyword,
         item.richType?.rawValue, item.richType?.rawValue, item.id.uuidString,
       ])
   }
@@ -350,10 +364,20 @@ import Observation
     }
   }
 
+  /// 标成片段（存为片段、新建片段碰上已有的同文条目）：移出片段时留着的关键词要是已经被别的片段用了，去掉它（它那时不起作用；
+  /// 留着就成了两条片段一个关键词）
+  func markSnippet(_ id: UUID) {
+    let taken = Set(items.filter { $0.isSnippet && $0.id != id }.compactMap(\.keyword))
+    update([id]) { item in
+      item.isSnippet = true
+      if let keyword = item.keyword, taken.contains(keyword) { item.keyword = nil }
+    }
+  }
+
   /// 存成片段：已有同样正文的条目就把它标成片段并置顶，否则新建
   func saveSnippet(_ text: String) {
     if let existing = items.first(where: { $0.kind == .text && $0.text == text }) {
-      update([existing.id]) { $0.isSnippet = true }
+      markSnippet(existing.id)
       bump(existing.id)
     } else {
       var item = ClipItem(kind: .text)
@@ -362,14 +386,14 @@ import Observation
       record(item)
       // 删了还没提交的同一段被 record 拿回来了：它原来不是片段（record 按时间插，不一定在最前，按正文找）
       if let saved = items.first(where: { $0.kind == .text && $0.text == text }), !saved.isSnippet {
-        update([saved.id]) { $0.isSnippet = true }
+        markSnippet(saved.id)
       }
     }
   }
 
   /// 导入片段和文字收藏（设置的导出 / 导入，SettingsArchive）。收藏夹按名字对（去首尾空白）：已有同名的用它，没有的
   /// 新建在最后（names 是文件里收藏夹的顺序，空的也建）。条目按正文对：已有同样正文的（普通历史里的也算）只补标记——
-  /// 收藏、片段取并集，原来没备注、没归收藏夹的才用导入的——时间和位置不动；没有的新建，时间用导入的（不晚于 now）、
+  /// 收藏、片段取并集，原来没备注、没关键词、没归收藏夹的才用导入的——时间和位置不动；没有的新建，时间用导入的（不晚于 now）、
   /// 按时间插到该在的位置，没有来源。文件里正文重复的几条并成一条。先提交撤销栈：删了还没提交的同文条目不该被导入
   /// 变成两条，导入本身也不能 ⌘Z。写库放在一个事务里（几千条也只落一次盘）。返回新建了几条、给几条已有的补了标记
   @discardableResult
@@ -386,6 +410,7 @@ import Observation
         merged[index].snippet = merged[index].snippet || clip.snippet
         merged[index].note = merged[index].note ?? clip.note
         merged[index].group = merged[index].group ?? clip.group
+        merged[index].keyword = merged[index].keyword ?? clip.keyword
       } else {
         position[clip.text] = merged.count
         merged.append(clip)
@@ -393,6 +418,12 @@ import Observation
     }
     var existing: [String: UUID] = [:]
     for item in items.reversed() where item.kind == .text { existing[item.text ?? ""] = item.id }
+    /// 已经被片段用了的关键词：文件里的撞上了就不带（本机的不动）
+    var taken = Set(items.filter(\.isSnippet).compactMap(\.keyword))
+    func free(_ keyword: String?) -> String? {
+      guard let keyword, taken.insert(keyword).inserted else { return nil }
+      return keyword
+    }
     let trimmed = { (name: String) in name.trimmingCharacters(in: .whitespacesAndNewlines) }
     var (added, updated) = (0, 0)
     write {
@@ -410,6 +441,7 @@ import Observation
             item.text = clip.text
             item.note = clip.note
             item.isSnippet = clip.snippet
+            item.keyword = clip.snippet ? free(clip.keyword) : nil
             item.groupID = group
             // 不变式：归了收藏夹的一定是收藏
             item.favorite = clip.favorite || group != nil
@@ -426,6 +458,16 @@ import Observation
           var changed = current
           changed.isSnippet = current.isSnippet || clip.snippet
           changed.note = (current.note ?? "").isEmpty ? clip.note : current.note
+          // 关键词同备注：本机这条没有才用文件里的（别的片段已经用了的不要）。本机这条原来不是片段、这次被标成片段：它留着的
+          // 关键词也要过一遍（同 markSnippet）
+          changed.keyword =
+            if current.isSnippet {
+              current.keyword ?? free(clip.keyword)
+            } else if changed.isSnippet {
+              free(current.keyword) ?? free(clip.keyword)
+            } else {
+              current.keyword
+            }
           changed.groupID = current.groupID ?? group
           changed.favorite = current.favorite || clip.favorite || changed.groupID != nil
           guard changed != current, let index = items.firstIndex(where: { $0.id == id }) else {
@@ -665,7 +707,7 @@ import Observation
       item.image?.width, item.image?.height, item.image?.byteCount, item.image?.sha256,
       item.ocrText, item.richType?.rawValue, item.sourceName, item.sourceBundleID,
       item.copiedAt.timeIntervalSinceReferenceDate, item.favorite, item.isSnippet, item.note,
-      item.groupID?.uuidString,
+      item.groupID?.uuidString, item.keyword,
     ]
   }
 
@@ -694,6 +736,7 @@ import Observation
     item.isSnippet = row.int(14) == 1
     item.note = row.text(15)
     item.groupID = row.text(16).flatMap(UUID.init(uuidString:))
+    item.keyword = row.text(17)
     return item
   }
 }
@@ -710,11 +753,15 @@ extension ClipboardStore: SyncSource {
     var note: String?
     /// 所在的收藏夹（编号）
     var group: String?
+    /// 片段的关键词（片段展开，2026-11-22）。没有时不写这一项：没设关键词的那几条编出来和 0.10.x 一字不差（账本的哈希不变、
+    /// 不会被当成本机改了）；有关键词的那条旧版本解出来再编回去不一样（decodeExact），那一类整个不落、说先更新——
+    /// 不会把关键词冲掉
+    var keyword: String? = nil
 
     /// 一样吗（正文、备注按字节比：只换了写法也要重编、发出去）
     func same(as other: SyncedClip) -> Bool {
       favorite == other.favorite && snippet == other.snippet && group == other.group
-        && SyncRecords.sameBytes(text, other.text)
+        && keyword == other.keyword && SyncRecords.sameBytes(text, other.text)
         && (note.map { mine in other.note.map { SyncRecords.sameBytes(mine, $0) } ?? false }
           ?? (other.note == nil))
     }
@@ -760,7 +807,8 @@ extension ClipboardStore: SyncSource {
       let id = item.id.uuidString
       let clip = SyncedClip(
         text: text, favorite: item.favorite, snippet: item.isSnippet, note: item.note,
-        group: item.groupID?.uuidString)
+        // 关键词只给片段（同导出）：不再是片段的收藏留着的那个不起作用，发出去只会让旧版本那一类白停下
+        group: item.groupID?.uuidString, keyword: item.isSnippet ? item.keyword : nil)
       let cached = syncEncoded[id]
       let value = cached?.clip.same(as: clip) == true ? cached?.text : Self.encoded(clip)
       encoded[id] = (clip, value)
@@ -821,7 +869,11 @@ extension ClipboardStore: SyncSource {
         }
         groupChanges.append((id, group))
       } else {
-        guard let clip = SyncRecords.decodeExact(SyncedClip.self, from: value) else {
+        // 关键词不合这一版的规矩（更新的版本放宽了？）：同解不出来，整个不落——不收拾掉它，免得这台把收拾过的当成自己
+        // 改的发出去、在每一台上抹掉
+        guard let clip = SyncRecords.decodeExact(SyncedClip.self, from: value),
+          clip.keyword.map(SnippetKeyword.isValid) ?? true
+        else {
           return .newer
         }
         clipChanges.append((id, clip))
@@ -943,6 +995,7 @@ extension ClipboardStore: SyncSource {
       item.text = synced.text
       item.isSnippet = synced.snippet
       item.note = synced.note
+      item.keyword = synced.keyword
       item.groupID = resolved(synced.group.flatMap(UUID.init(uuidString:)))
       item.favorite = synced.favorite || item.groupID != nil
       // 正文一样的格子里还在的、不是这一条的第一个（格子里的正文不会变：改了正文的都换到了新的格子）
@@ -953,6 +1006,7 @@ extension ClipboardStore: SyncSource {
         keeper.favorite = keeper.favorite || loser.favorite
         keeper.isSnippet = keeper.isSnippet || loser.isSnippet
         keeper.note = keeper.note ?? loser.note
+        keeper.keyword = keeper.keyword ?? loser.keyword
         keeper.groupID = keeper.groupID ?? loser.groupID
         keeper.favorite = keeper.favorite || keeper.groupID != nil
         keeper.copiedAt = max(keeper.copiedAt, loser.copiedAt)
@@ -992,9 +1046,10 @@ extension ClipboardStore: SyncSource {
         for item in touched.values where !removedItems.contains(item.id) {
           try db.execute(
             """
-            INSERT INTO clips(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO clips(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET text = excluded.text, favorite = excluded.favorite,
               snippet = excluded.snippet, note = excluded.note, group_id = excluded.group_id,
+              keyword = excluded.keyword,
               copied_at = excluded.copied_at, rich_type = excluded.rich_type,
               rich_data = CASE WHEN excluded.rich_type IS NULL THEN NULL ELSE rich_data END
             """, Self.encode(item))

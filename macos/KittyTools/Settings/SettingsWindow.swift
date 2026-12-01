@@ -21,7 +21,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   // 2026-11-17 插件页改版（A1）：插件组第一行固定是「全部插件」（plugins，不是哪个功能的页）
   case general, clipboard, launcher, translate, screenshot, record, plugins, notes, reminders,
     statusScreen, launchpad, dockPreview, finderMenu, keepAwake, bluetoothSnooze, smoothScroll,
-    appShortcuts,
+    appShortcuts, keyRemapping, trackpadGestures,
     island,
     hotkeys, about
 
@@ -31,16 +31,16 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   static let visible = visible(launchpad: Launchpad.isAvailable)
 
   /// 侧栏的分组（功能管理拍板 M2 M3；2026-11-13 插件化 P3）：通用 ｜ 文字与搜索 ｜ 截图与录制 ｜ 插件 ｜ 快捷键、关于。
-  /// 和 allCases 同序，单测锁住。中间三组带标题、能折叠（section）。插件那组第一行是「全部插件」（一直在），下面只有添加了的
-  /// （没添加的插件页不在 pages 里，见 SettingsRoot），按这里的先后排、不按添加的先后
+  /// 和 allCases 同序，单测锁住。中间两组带标题、能折叠（section）。插件只有一行「插件」（2026-11-23 插件侧栏改版，
+  /// 拍板页 https://claude.ai/artifact/Rq4GQz9jMdPrVK18HmxLAY「全部按推荐」L1：全添加 13 个时侧栏 22 行、默认窗口要滚）：
+  /// 各插件的页不进侧栏，从插件页推进（sidebarPage），侧栏亮「插件」那一行
   static let groups: [[SettingsPage]] = [
-    [.general], [.clipboard, .launcher, .translate], [.screenshot, .record],
-    [
-      .plugins, .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .finderMenu,
-      .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts, .island,
-    ],
+    [.general], [.clipboard, .launcher, .translate], [.screenshot, .record], [.plugins],
     [.hotkeys, .about],
   ]
+
+  /// 侧栏里代表这一页的那一行：插件的页是「插件」（2026-11-23 L1），别的页是自己
+  var sidebarPage: SettingsPage { feature?.isPlugin == true ? .plugins : self }
 
   /// 侧栏的一组：标题（没有就不画）、组里的页；isOff 是最底下「已关闭」那组
   struct SidebarGroup: Equatable, Identifiable {
@@ -51,11 +51,13 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var id: String { isOff ? "off" : pages.first?.section?.rawValue ?? pages.first?.rawValue ?? "" }
   }
 
-  /// 侧栏这一刻怎么分组（纯函数）：只留 pages 里有的（搜索匹配、这台系统有），空了的组不画；关着的功能（off）不在原来的组里，
-  /// 照侧栏顺序挪进最底下的「已关闭（N）」组（2026-11-05 用户提议，对标 VS Code 扩展栏底下折叠着的「已停用」）
+  /// 侧栏这一刻怎么分组（纯函数）：只留 pages 里有的（搜索匹配、这台系统有；插件的页算「插件」那一行），空了的组不画；
+  /// 关着的功能（off）不在原来的组里，照侧栏顺序挪进最底下的「已关闭（N）」组（2026-11-05 用户提议，对标 VS Code 扩展栏
+  /// 底下折叠着的「已停用」）
   static func sidebar(_ pages: [SettingsPage], off: Set<SettingsPage>) -> [SidebarGroup] {
+    let listed = Set(pages.map(\.sidebarPage))
     let shown = groups.compactMap { group -> SidebarGroup? in
-      let kept = group.filter { pages.contains($0) && !off.contains($0) }
+      let kept = group.filter { listed.contains($0) && !off.contains($0) }
       return kept.isEmpty ? nil : SidebarGroup(title: group.first?.section?.title, pages: kept)
     }
     let closed = allCases.filter { pages.contains($0) && off.contains($0) }
@@ -64,34 +66,31 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   }
 
   /// 侧栏里带标题的组（2026-11-04 真机反馈「间距那里有个提示」：同访达、邮件侧栏的小标题，点一下收起 / 展开，对标 PowerToys
-  /// 导航的分组）。通用、快捷键与关于两组没有：一头一尾，收起来也省不了地方
+  /// 导航的分组）。通用、快捷键与关于两组没有：一头一尾，收起来也省不了地方；「插件」只剩一行（2026-11-23 L1），也不要标题
   var section: SidebarSection? {
     switch self {
     case .clipboard, .launcher, .translate: .text
     case .screenshot, .record: .capture
-    case .plugins, .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .finderMenu,
-      .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts, .island:
-      .plugins
-    case .general, .hotkeys, .about: nil
+    default: nil
     }
   }
 
   /// 侧栏带标题、能收起的组。收起了哪几组按 rawValue 存进偏好（多语言拍板 D6：不存显示的标题，换了界面语言也认得）；
-  /// 0.9.0 及以前存的是中文标题，读的时候照样认（init(stored:)），下次收起 / 展开时换成 rawValue
+  /// 0.9.0 及以前存的是中文标题，读的时候照样认（init(stored:)），下次收起 / 展开时换成 rawValue。0.10.2 及以前还有
+  /// 「插件」（plugins / 插件）一组，存着的认不出、不管
   enum SidebarSection: String {
-    case text, capture, plugins
+    case text, capture
 
     var title: LocalizedStringResource {
       switch self {
       case .text: "文字与搜索"
       case .capture: "截图与录制"
-      case .plugins: "插件"
       }
     }
 
     /// 偏好里存的一项：rawValue，或者旧版本存的中文标题；认不出的 nil
     init?(stored: String) {
-      let legacy: [String: Self] = ["文字与搜索": .text, "截图与录制": .capture, "插件": .plugins]
+      let legacy: [String: Self] = ["文字与搜索": .text, "截图与录制": .capture]
       guard let section = Self(rawValue: stored) ?? legacy[stored] else { return nil }
       self = section
     }
@@ -116,7 +115,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   var titleResource: LocalizedStringResource {
     switch self {
     case .general: "通用"
-    case .plugins: "全部插件"
+    case .plugins: "插件"
     case .island: "刘海岛"
     case .clipboard: "剪贴板"
     case .launcher: "启动器"
@@ -132,6 +131,11 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .bluetoothSnooze: "睡眠关蓝牙"
     case .smoothScroll: "平滑滚动"
     case .appShortcuts: "App 快捷键"
+    case .keyRemapping: "键位映射"
+    // 启动台页「触控板手势」那一行是 Trackpad gesture（捏合）：插件名显式 key 分开
+    case .trackpadGestures:
+      LocalizedStringResource(
+        "trackpadGestures.title", defaultValue: "触控板手势", comment: "插件名：三到五指轻点、双击、长按")
     case .translate: "翻译"
     case .hotkeys: "快捷键"
     case .about: "关于"
@@ -158,6 +162,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .bluetoothSnooze: "kitty.bluetooth.snooze"
     case .smoothScroll: "kitty.smooth.scroll"
     case .appShortcuts: "kitty.app.shortcuts"
+    case .keyRemapping: "keyboard"
+    case .trackpadGestures: "hand.tap.fill"
     case .translate: "kitty.translate"
     case .hotkeys: "kitty.hotkeys"
     case .about: "kitty.about"  // 品牌页：猫头
@@ -181,37 +187,25 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .finderMenu: Style.Family.finderMenu
     case .keepAwake: Style.Family.keepAwake
     case .bluetoothSnooze: Style.Family.bluetoothSnooze
-    case .smoothScroll: Style.Family.smoothScroll
-    case .appShortcuts: Style.Family.keyboard
+    // 触控板手势和平滑滚动同是指点设备
+    case .smoothScroll, .trackpadGestures: Style.Family.smoothScroll
+    case .appShortcuts, .keyRemapping: Style.Family.keyboard
     case .translate: Style.Family.translate
     case .hotkeys: Style.Family.keyboard
     case .about: Color(nsColor: AccentPalette.brandPink)  // 关于是品牌页，不随强调色变
     }
   }
 
-  /// 页头下面的一句说明
-  var summary: LocalizedStringResource {
+  /// 页头下面的一句说明：只给光看名字猜不出是什么的那几页（2026-11-27 产品体检 L2），别的页只有标题。
+  /// 写 return：可选类型的 switch 表达式里的字面量抽不进目录（PLAN §10「设置改版」抽字的坑）
+  var summary: LocalizedStringResource? {
     switch self {
-    case .general: "功能、插件、外观、菜单栏、登录时打开、权限、同步、导出与导入、数据目录"
-    case .plugins: "用得上的再添加；移除了，设置和数据也留着"
-    case .island: "正在播放、下一个日程和月历、音量和亮度、点刘海打开的快捷动作和最近的提示、自动展开、触感反馈、系统提示"
-    case .clipboard: "历史上限、面板、内容格式和隐私"
-    case .launcher: "搜索 App、文件、书签与历史、网页搜索与快捷链接、脚本命令、命令和别名"
-    case .launchpad: "全屏的图标网格：排法、翻页、搜索、文件夹、捏合"
-    case .screenshot: "快速保存、拷贝为图像还是文件、工具栏位置、快门声、缩略图和识字"
-    case .record: "录屏的画质、倒数和按键，录音的来源"
-    case .notes: "留着看、接着改的东西：屏幕边缘的那一叠、字号和行距，存在哪、怎么备份"
-    case .statusScreen: "拦住键盘鼠标的全屏告示：有哪些状态、各是什么样子、怎么退出"
-    case .reminders: "到点提醒你：什么时候响、用什么方式、点了「稍后」推多久"
-    case .dockPreview: "停在程序坞图标上时弹出的窗口缩略图：开关和要给的授权"
-    case .finderMenu: "在访达里右键：新建文件、拷贝路径、移动复制、压缩解压"
-    case .keepAwake: "插件 · 不让电脑睡、不让屏幕熄：手动开一段，或按时段自动开"
-    case .bluetoothSnooze: "电脑睡下去时关掉蓝牙、醒来再打开：什么时候关、要给的授权"
-    case .smoothScroll: "鼠标滚轮滑着滚：滑多久、滚多远、鼠标单独反向、在哪些 App 里停用"
-    case .appShortcuts: "按住 ⌘ 弹出的当前 App 快捷键：按多久、要给的授权"
-    case .translate: "语言、翻译服务与密钥、历史"
-    case .hotkeys: "所有全局快捷键"
-    case .about: "版本与更新内容"
+    case .island: return "点刘海叫出什么，刘海两边挂什么"
+    case .statusScreen: return "拦住键盘鼠标的全屏告示"
+    case .dockPreview: return "停在程序坞图标上时弹出窗口缩略图"
+    case .appShortcuts: return "按住一个键，看当前 App 的全部快捷键"
+    case .keyRemapping: return "在选定键盘上把一个键改成另一个键"
+    default: return nil
     }
   }
 
@@ -255,6 +249,10 @@ enum SettingsPage: String, CaseIterable, Identifiable {
       "平滑,平滑滚动,滚动,滚轮,鼠标,顺滑,惯性,反向,方向,自然滚动,滚动方向,速度,距离,停用,游戏,虚拟机,远程桌面,smooth,scroll"
     case .appShortcuts:
       "按住,长按,⌘,Command,菜单,菜单栏,快捷键列表,快捷键提示,当前 App,多久,辅助功能"
+    case .keyRemapping:
+      "键位映射,改键,键盘,源键,目标键,Globe,Fn,F24"
+    case .trackpadGestures:
+      "触控板,手势,多指,三指,四指,五指,轻点,双击,长按,查询,三指拖移,妙控板,角落,左下角,右下角,左上角,右上角,边缘,边缘滑动,滑动,亮度,音量,触感"
     case .translate:
       "语言,第一语言,第二语言,字号,换行,自动复制,复制即译,历史,导出,CSV,Anki,位置,浮窗位置,鼠标,清空,服务,密钥,查词,词典,单词,音标,例句,生词本,收藏,智谱,OpenAI,Anthropic,DeepL,Google,百度,有道,微软,火山,腾讯,AI,模型"
     case .hotkeys:
@@ -320,6 +318,20 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     }
   }
 
+  /// 侧栏搜索时列的页：页的词对上的，加上搜到的那些行所在的页（全部的、不止「设置项」里列出的 12 条）——选了一行，
+  /// 侧栏选中落在它的页上、搜索词不被清掉。打字时停到哪一页照旧只看页的词（page(for:)）
+  static func listed(_ query: String, hidden: Set<SettingsPage>) -> [SettingsPage] {
+    let pages = matching(query, hidden: hidden)
+    let rowPages = Set(SettingsItem.matching(query, hidden: hidden, limit: .max).map(\.page))
+    return visible.filter { pages.contains($0) || rowPages.contains($0) }
+  }
+
+  /// 换到这一页时留不留着搜索词（侧栏不留一个没选中的残局）：这一页在侧栏的那一行还列着就留。插件的页算「插件」那一行
+  /// （2026-11-23 L1，评审 1）：搜「最近删除」停在便签页、侧栏只剩「插件」，点它或 ‹ 回插件页时搜索词不能被清掉
+  static func keepsQuery(on page: SettingsPage, matches: [SettingsPage]) -> Bool {
+    matches.contains { $0.sidebarPage == page.sidebarPage }
+  }
+
   /// 搜索落到「全部插件」时描出哪一行：对上了的第一个这台用得了、没添加的插件（按侧栏的先后）；搜的是「全部插件」
   /// 自己的词（插件、添加……）时不描——保持唤醒的关键词里也有「插件」
   static func hiddenPlugin(matching query: String, hidden: Set<SettingsPage>) -> Feature? {
@@ -336,7 +348,11 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   var page: SettingsPage {
     didSet {
       defaults?.set(page.rawValue, forKey: Prefs.settingsPage)
-      if page != oldValue { path = [] }
+      // 换页时推进的详情页、开着的「高级…」表单一起收（同步清：open(item) 先换页再设它们，放进 onChange 会晚一拍清掉）
+      if page != oldValue {
+        path = []
+        advanced = nil
+      }
     }
   }
   /// 记住上次的页写在哪；单测 / 截图自检传 nil（从通用页开始、换页不写用户的偏好）
@@ -344,6 +360,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   /// 当前页推进的详情页（翻译服务 / 网页搜索 / 状态屏的状态的 id；TranslateTab、LauncherTab、StatusScreenTab 的
   /// NavigationStack 用它），换页时清空
   var path: [String] = []
+  /// 推进到提醒详情页的、还没存的那一条（「+」›「新提醒」、启动器一句话认出的重复提醒，产品体检 C4）：第一次改动或点「添加」
+  /// 才加进列表
+  var freshReminder: Reminder?
   var showsOnboarding = false {
     didSet { if oldValue, !showsOnboarding { onboardingClosed() } }
   }
@@ -353,6 +372,10 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   var focusedCommand: String?
   /// 侧栏搜索搜到的没添加的插件、刚移除的插件：「全部插件」滚到它那一行、描一圈强调色，过一会儿清掉
   var focusedPlugin: Feature?
+  /// 功能页第一组「快捷键 ›」点过来的那一族（产品体检 B5）：快捷键页滚到它那一节、节标题描一圈强调色，过一会儿清掉
+  var focusedHotKeys: Feature?
+  /// 开着「高级…」表单的那一页（设置改版 S1；每页自己挂 sheet，AdvancedSheet.swift）
+  var advanced: SettingsPage?
   /// 快捷键速查表（启动器里的「快捷键速查表」打开设置窗时盖上；页面里的「查看全部快捷键…」按钮自己管）
   var showsShortcuts = false
   /// 「新建脚本」的小表单（脚本命令第三轮 D2：设置里的按钮、启动器里的「新建脚本」都打开它；挂在窗口根上，同速查表——
@@ -368,13 +391,46 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   /// 换到一页了（打开设置窗也算）：记下碰过、重算 fresh（AppDelegate 接上；单测、截图自检不接，不写偏好）
   @ObservationIgnored var visit: (SettingsPage) -> Void = { _ in }
 
-  /// 主菜单「返回」能不能用：只在设置窗自己在前、推进了详情页时
-  var canGoBack: Bool { isKey && !path.isEmpty }
+  /// 停在某个插件自己的页上（2026-11-23 L1：插件的页是从插件页推进来的，侧栏亮「插件」）：「‹」/ ⌘[ 回插件页
+  var isInPlugin: Bool { page != .plugins && page.sidebarPage == .plugins }
+
+  /// 主菜单「返回」能不能用：只在设置窗自己在前、推进了详情页或停在插件的页上时
+  var canGoBack: Bool { isKey && (!path.isEmpty || isInPlugin) }
 
   /// 主菜单「返回」：菜单项的可用状态要到打开菜单时才同步（SwiftUI 在 menuNeedsUpdate 里刷，实测），
-  /// 过期的可用状态可能还在，所以这里再判断一次（空路径 removeLast 会崩）
+  /// 过期的可用状态可能还在，所以这里再判断一次（空路径 removeLast 会崩）。先退推进的详情页，再从插件的页退回插件页
   func goBack() {
-    if canGoBack { path.removeLast() }
+    guard canGoBack else { return }
+    if path.isEmpty { page = .plugins } else { path.removeLast() }
+  }
+
+  /// 搜索结果、别处直达的那一行（设置改版 S7 S8）：那一页滚到它、描一圈强调色，两秒后清掉
+  var highlighted: SettingsItem?
+  /// 第几次描：两秒内再选同一项时 highlighted 没变，表单按它再滚一次；清掉的时候只清自己那一次
+  private(set) var highlightRound = 0
+
+  /// 打开那一行所在的页、推进它在的子页或打开「高级…」表单，滚过去描一圈；这会儿藏着的行落到露出它的那个开关上
+  func open(_ item: SettingsItem) {
+    let item = item.landing()
+    if page != item.page { page = item.page }
+    switch item.place {
+    case .page:
+      path = []
+      advanced = nil
+    case .subpage(let subpage):
+      path = [subpage.route]
+      advanced = nil
+    case .advanced:
+      path = []
+      advanced = item.page
+    }
+    highlighted = item
+    highlightRound += 1
+    let round = highlightRound
+    Task {
+      try? await Task.sleep(for: .seconds(2.2))
+      if highlightRound == round { highlighted = nil }
+    }
   }
 
   init(defaults: UserDefaults? = .standard) {
@@ -396,6 +452,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
   /// 只读：单测看窗口的内容和最小尺寸
   let window: NSWindow
   let navigation: SettingsNavigation
+  /// 关窗时（AppDelegate 排一次空闲回收：闲下来把关着的设置窗整个放掉）
+  var onClose: () -> Void = {}
 
   /// - Parameters:
   ///   - navigation: 导航状态（AppDelegate 持有，主菜单的「返回」也读它；窗口是懒建的）
@@ -427,9 +485,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
   }
 
   /// page：要切到的页；nil 保持上次的页。onboarding：盖上欢迎引导（首次安装、关于页里重看）
-  func show(page: SettingsPage? = nil, onboarding: Bool = false) {
+  /// path：换到 page 之后推进的详情页（主界面「管理…」直接到「功能」，同全部插件页的推进写法）
+  func show(page: SettingsPage? = nil, path: [String] = [], onboarding: Bool = false) {
     // 页面上开着 sheet（快捷键速查表、确认框等）时不换页：换页会把那一页连同 sheet 和没保存的输入一起拆掉
-    if let page, window.attachedSheet == nil { navigation.page = page }
+    // 挂着的是「高级…」表单就照样换（它没有要存的输入，换页时跟着收起）
+    if let page, window.attachedSheet == nil || navigation.advanced != nil {
+      navigation.page = page
+      // 同一页上开着的「高级…」表单换页时不收（didSet 只在换了页时清），这里一起收
+      navigation.advanced = nil
+      if !path.isEmpty { navigation.path = path }
+    }
     // 停在已经移除的插件页上（设置窗关着时同步来的移除：带回「全部插件」的那一步只在页面开着时跟，评审 7）：回「全部插件」
     if SettingsPage.absentPlugins().contains(navigation.page) { navigation.page = .plugins }
     // 新功能标记：打开设置窗也算打开了那一页（换了页时 SettingsRoot 的 onChange 也会来一次，重复的不写偏好）
@@ -450,6 +515,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     // 引导开着时关掉设置窗也算关掉了引导（E1）
     if navigation.showsOnboarding { navigation.showsOnboarding = false }
     NSApp.leaveDockIfNoWindows(closing: window)
+    onClose()
   }
 }
 
@@ -524,7 +590,18 @@ struct SettingsRoot: View {
   @Bindable var navigation: SettingsNavigation
   let page: (SettingsPage) -> AnyView
   let onboarding: () -> AnyView
-  @State private var query = ""
+  @State private var query: String
+
+  /// query：截图自检摆一个搜索词（侧栏最上面「设置项」那一组）；平时空着
+  init(
+    navigation: SettingsNavigation, page: @escaping (SettingsPage) -> AnyView, query: String = "",
+    onboarding: @escaping () -> AnyView
+  ) {
+    _navigation = Bindable(wrappedValue: navigation)
+    self.page = page
+    self.onboarding = onboarding
+    _query = State(initialValue: query)
+  }
   /// 收起了的组（SidebarSection 的 rawValue，换行隔开；旧版本存的中文标题也认；这台电脑自己的）
   @AppStorage(Prefs.settingsCollapsedGroups) private var collapsedGroups = ""
   /// 底下「已关闭」那组展开着没有（默认收起）
@@ -549,7 +626,12 @@ struct SettingsRoot: View {
     }
   }
 
-  private var matches: [SettingsPage] { SettingsPage.matching(query, hidden: absent) }
+  /// 搜索对上的行（侧栏最上面「设置项」那一组，设置改版 S7）
+  private var results: [SettingsItem] { SettingsItem.matching(query, hidden: absent) }
+
+  /// 侧栏列的页：页的词对上的，加上「设置项」里那几行所在的页（选了那一行，侧栏选中落在它的页上、不清搜索词）。
+  /// 打字时停到哪一页照旧只看页的词（SettingsPage.page(for:)）
+  private var matches: [SettingsPage] { SettingsPage.listed(query, hidden: absent) }
 
   /// 一组展开没有：搜索时都展开（不然对上的页藏在收起的组里）
   private func expanded(_ section: SettingsPage.SidebarSection) -> Binding<Bool> {
@@ -566,13 +648,18 @@ struct SettingsRoot: View {
     Set(collapsedGroups.split(separator: "\n").compactMap { .init(stored: String($0)) })
   }
 
+  /// 选中块画在当前页在侧栏的那一行上：插件的页亮「插件」（List 的选中还是那一页、不在列表里，点「插件」那一行才会换页回去）。
+  /// 「插件」那一行的「新」汇总了各插件页里的（WhatsNew.marksPlugins）
   private func rows(_ group: [SettingsPage]) -> some View {
     ForEach(group) { page in
       SidebarRow(
-        page: page, isSelected: page == navigation.page,
-        isNew: WhatsNew.marks(page, in: navigation.fresh)
+        page: page, isSelected: page == navigation.page.sidebarPage,
+        isNew: page == .plugins
+          ? WhatsNew.marksPlugins(in: navigation.fresh) : WhatsNew.marks(page, in: navigation.fresh)
       )
-      .tag(page)
+      // 系统的「已选中」只给 List 真选中的那一行；停在插件的页上时「插件」那一行自己报
+      .accessibilityAddTraits(page == .plugins && navigation.isInPlugin ? .isSelected : [])
+      .tag(SidebarItem.page(page))
     }
   }
 
@@ -592,7 +679,15 @@ struct SettingsRoot: View {
   var body: some View {
     NavigationSplitView {
       List(selection: selection) {
-        // 分组：功能两组和插件带小标题、点标题收起 / 展开（同访达的侧栏）；通用、快捷键与关于不写标题；关着的功能在最底下
+        // 搜索时最上面一组「设置项」：对上的那几行，选了就落到那一行（S7）
+        if !results.isEmpty {
+          Section {
+            ForEach(results) { SearchResultRow(item: $0).tag(SidebarItem.item($0)) }
+          } header: {
+            Text("设置项（\(results.count)）")
+          }
+        }
+        // 分组：功能两组带小标题、点标题收起 / 展开（同访达的侧栏）；通用、插件、快捷键与关于不写标题；关着的功能在最底下
         // 「已关闭」那组（默认收起）
         ForEach(SettingsPage.sidebar(matches, off: off)) { group in
           if group.isOff, let title = group.title {
@@ -613,7 +708,7 @@ struct SettingsRoot: View {
         }
       }
       .overlay {
-        if matches.isEmpty {
+        if matches.isEmpty && results.isEmpty {
           Text("没有匹配的设置").font(.callout).foregroundStyle(.secondary)
         }
       }
@@ -621,11 +716,12 @@ struct SettingsRoot: View {
       .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
     } detail: {
       VStack(spacing: 0) {
-        // 关于是品牌页、没有页头；通用、翻译、启动器、启动台、状态屏、提醒、访达右键把页头画在自己的 NavigationStack 里，
-        // 推进详情页时一起换掉（N12）
+        // 关于是品牌页、没有页头；通用、截图、翻译、启动器、便签、刘海岛、启动台、状态屏、提醒、访达右键把页头画在
+        // 自己的 NavigationStack 里，推进详情页、子页时一起换掉（N12）
         if ![
-          .about, .general, .plugins, .translate, .launcher, .launchpad, .statusScreen, .reminders,
-          .finderMenu,
+          .about, .general, .screenshot, .plugins, .translate, .launcher, .notes, .island,
+          .launchpad,
+          .statusScreen, .reminders, .finderMenu,
         ].contains(navigation.page) {
           PageHeader(page: navigation.page)
         }
@@ -633,7 +729,10 @@ struct SettingsRoot: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       .navigationTitle(navigation.page.title)
-      .toolbar { SettingsBackButton() }
+      // 插件的页上能点：回插件页（L1）；推进的详情页各自再声明一个
+      .toolbar {
+        SettingsBackButton(action: navigation.isInPlugin ? { navigation.page = .plugins } : nil)
+      }
     }
     .toolbar(removing: .sidebarToggle)
     .environment(navigation)
@@ -650,7 +749,7 @@ struct SettingsRoot: View {
     // 从菜单栏等处直接跳到一页，而旧搜索词把它筛掉了：清掉搜索词（侧栏不留一个没选中的残局）；那一页在收起的组里就展开
     .onChange(of: navigation.page) {
       navigation.visit(navigation.page)
-      if !matches.contains(navigation.page) { query = "" }
+      if !SettingsPage.keepsQuery(on: navigation.page, matches: matches) { query = "" }
       if let section = navigation.page.section, collapsed.contains(section) {
         expanded(section).wrappedValue = true
       }
@@ -692,13 +791,45 @@ struct SettingsRoot: View {
     .appAccent()
   }
 
-  /// List 的单选要可选值；点空白处（nil）时保持当前页
-  private var selection: Binding<SettingsPage?> {
+  /// List 的单选要可选值；点空白处（nil）时保持当前页。选了「设置项」里的一行：落到那一行，侧栏选中回到它的页
+  /// （结果行只是入口，选中块不停在它上面）。停在插件的页上时这里是那一页、不是任何一行的 tag（L1：这样点「插件」那一行
+  /// 才算换了选中、回插件页）。
+  /// ponytail: 这时表格里没有选中行，侧栏有焦点时按 ↑↓ 从头 / 尾一行开始走（不是从「插件」旁边）；要从「插件」接着走，
+  /// 就得让选中停在「插件」、另外接住点已选中那一行（List 不报重复的选中）
+  private var selection: Binding<SidebarItem?> {
     Binding {
-      navigation.page
+      .page(navigation.page)
     } set: {
-      if let page = $0 { navigation.page = page }
+      switch $0 {
+      case .page(let page)?: navigation.page = page
+      case .item(let item)?: navigation.open(item)
+      case nil: break
+      }
     }
+  }
+}
+
+/// 侧栏的一项：一页，或者搜索时「设置项」里的一行
+enum SidebarItem: Hashable {
+  case page(SettingsPage)
+  case item(SettingsItem)
+}
+
+/// 「设置项」里的一行：20 pt 页的色块 + 那一行的标题，下面一行小字写它在哪一页
+private struct SearchResultRow: View {
+  let item: SettingsItem
+
+  var body: some View {
+    Label {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(plain: item.info.title).lineLimit(1).truncationMode(.tail)
+        Text(item.location).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+      }
+    } icon: {
+      KindTile(symbol: item.page.symbol, color: item.page.color, size: 20)
+    }
+    .background(NativeHighlightOff())
+    .accessibilityElement(children: .combine)
   }
 }
 
@@ -750,10 +881,9 @@ private struct SidebarRow: View {
     }
   }
 
-  /// 「关于」那一行的图标：App 图标裁掉四周的留白、只留主体（同菜单栏的彩色图标），画成和别的色块一样大的 20 pt。
-  /// 直接把 App 图标缩到 20 的话，主体只有 16（1024 的画布四边各留 100），比上面那一列色块小一圈
-  private static let aboutIcon = StatusItem.menuBarImage(
-    from: NSApp.applicationIconImage, points: 20)
+  /// 「关于」那一行的图标：平面 App 图标裁掉四周留白的主体（资源里的 ColorIcon20，同菜单栏的彩色图标），和别的色块一样大的
+  /// 20 pt。直接把 App 图标缩到 20 的话主体只有 16（1024 的画布四边各留 100），而且 26 起它跟着系统图标风格变色
+  private static let aboutIcon = NSImage(named: "ColorIcon20") ?? NSImage()
 
   private func highlight(emphasized: Bool) -> some View {
     let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
@@ -805,8 +935,9 @@ struct NativeHighlightOff: NSViewRepresentable {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func apply() {
-      let table = sequence(first: self as NSView, next: \.superview).lazy
-        .compactMap { $0 as? NSTableView }.first
+      let table = sequence(first: self as NSView, next: \.superview).firstNonNil {
+        $0 as? NSTableView
+      }
       table?.selectionHighlightStyle = .none
     }
   }
@@ -829,16 +960,20 @@ struct SettingsBackButton: ToolbarContent {
   }
 }
 
-/// 页头：40 pt 家族色块 + 标题（title2）+ 一句说明（callout）
+/// 页头：40 pt 家族色块 + 标题（title2）+ 一句说明（callout，只有几页有；没有时标题和色块竖向居中）
 struct PageHeader: View {
   let page: SettingsPage
+  /// 换掉页头那一句（没有刘海屏时的刘海岛页，产品体检 A4）；nil = page.summary
+  var summary: LocalizedStringResource? = nil
 
   var body: some View {
     HStack(spacing: 12) {
       KindTile(symbol: page.symbol, color: page.color, size: 40)
       VStack(alignment: .leading, spacing: 2) {
         Text(page.title).font(.title2.weight(.semibold))
-        Text(plain: page.summary).font(.callout).foregroundStyle(.secondary)
+        if let summary = summary ?? page.summary {
+          Text(plain: summary).font(.callout).foregroundStyle(.secondary)
+        }
       }
       Spacer(minLength: 0)
     }
@@ -860,6 +995,8 @@ extension View {
 /// 都是这台电脑自己的偏好；「恢复默认大小」把宽度写回默认（面板下次出现时按它摆）、高度上限清掉。没拖过时按钮是灰的
 struct PanelSizeRow: View {
   let detail: LocalizedStringResource
+  /// 行尾 ⓘ（设置改版 S5）
+  let info: LocalizedStringResource?
   let widthKey: String
   let heightKey: String
   let defaultWidth: CGFloat
@@ -867,9 +1004,11 @@ struct PanelSizeRow: View {
   @AppStorage private var height: Double
 
   init(
-    detail: LocalizedStringResource, widthKey: String, heightKey: String, defaultWidth: CGFloat
+    detail: LocalizedStringResource, info: LocalizedStringResource? = nil, widthKey: String,
+    heightKey: String, defaultWidth: CGFloat
   ) {
     self.detail = detail
+    self.info = info
     self.widthKey = widthKey
     self.heightKey = heightKey
     self.defaultWidth = defaultWidth
@@ -879,11 +1018,14 @@ struct PanelSizeRow: View {
 
   var body: some View {
     LabeledContent {
-      Button("恢复默认大小") {
-        width = Double(defaultWidth)
-        UserDefaults.standard.removeObject(forKey: heightKey)
+      HStack(spacing: 8) {
+        if let info { InfoButton(info, about: "面板大小") }
+        Button("恢复默认大小") {
+          width = Double(defaultWidth)
+          UserDefaults.standard.removeObject(forKey: heightKey)
+        }
+        .disabled((width == 0 || width == Double(defaultWidth)) && height == 0)
       }
-      .disabled((width == 0 || width == Double(defaultWidth)) && height == 0)
     } label: {
       Text("面板大小")
       Text(plain: detail)
@@ -891,10 +1033,91 @@ struct PanelSizeRow: View {
   }
 }
 
+/// 行尾、组标题旁的 ⓘ（设置改版 S5）：原理、隐私、具体规则、举例收在这里，点开一块能选字的说明（callout、宽 280）；
+/// 读屏不点开也听得到全文（hint），不另挂 help
+struct InfoButton: View {
+  let text: LocalizedStringResource
+  /// 是哪一行 / 哪一组的说明（读屏的名字）
+  let about: LocalizedStringResource
+  @State private var shows = false
+
+  init(_ text: LocalizedStringResource, about: LocalizedStringResource) {
+    self.text = text
+    self.about = about
+  }
+
+  var body: some View {
+    Button {
+      shows.toggle()
+    } label: {
+      Image(systemName: "info.circle")
+        .font(.system(size: 13))
+        .foregroundStyle(.secondary)
+    }
+    .buttonStyle(.borderless)
+    // 功能、上一级开关关着时说明照样能看（原来副标题、页脚的字淡着也能读）：外层的 .disabled 管不到它
+    .environment(\.isEnabled, true)
+    .popover(isPresented: $shows, arrowEdge: .bottom) {
+      Text(plain: text)
+        .font(.callout)
+        .multilineTextAlignment(.leading)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 280, alignment: .leading)
+        .padding(12)
+    }
+    .accessibilityLabel(Text("「\(String(localized: about))」的说明"))
+    .accessibilityHint(Text(plain: text))
+  }
+}
+
+/// 带 ⓘ 的一行（设置改版 S5）：左边标题（可挂「新」）和一句副标题，右边 ⓘ + 控件，间距 8（同系统设置 › 通用 › 共享）。
+/// 控件的标签藏起来（读屏照旧读它的标题）；开关写 .toggleStyle(.switch)。不带 ⓘ 的行不用它
+struct SettingRow<Control: View>: View {
+  let title: LocalizedStringResource
+  var subtitle: LocalizedStringResource? = nil
+  var info: LocalizedStringResource? = nil
+  var isNew = false
+  @ViewBuilder let control: Control
+
+  var body: some View {
+    LabeledContent {
+      HStack(spacing: 8) {
+        if let info { InfoButton(info, about: title) }
+        control.labelsHidden()
+      }
+    } label: {
+      HStack(spacing: 6) {
+        Text(plain: title)
+        if isNew { NewTag() }
+      }
+      if let subtitle { Text(plain: subtitle) }
+    }
+  }
+}
+
+/// 分组标题 + 右边的 ⓘ（解释一整组的，原来写在页脚里的那段）
+struct InfoHeader: View {
+  let title: LocalizedStringResource
+  let info: LocalizedStringResource
+
+  init(_ title: LocalizedStringResource, info: LocalizedStringResource) {
+    self.title = title
+    self.info = info
+  }
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Text(plain: title)
+      InfoButton(info, about: title)
+    }
+  }
+}
+
 /// 分组页脚：解释整组的说明小字，所有设置页和详情页共用（2026-10-12 视觉对齐前有五种写法，有的靠右、折行后参差）。
 /// caption secondary；一律靠左、折行也靠左（分组表单的页脚默认靠右排，折到第二行的字也是：两样都要写）；
 /// 左右各缩 10，和分组标题、卡片里的行文字同一条左边线（卡片的内边距是 10）。
-/// 解释某一行的不用它，写成那一行的副标题（Toggle / LabeledContent 标签里的第二个 Text，系统画成 11 pt）
+/// 设置改版（S5）起只留三种：要授权、会删数据 / 不能撤销、文件不加密；解释一行的写成副标题 + ⓘ，解释一组的放 InfoHeader
 struct SectionFootnote: View {
   let text: LocalizedStringResource
 

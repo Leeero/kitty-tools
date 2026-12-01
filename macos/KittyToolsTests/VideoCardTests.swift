@@ -5,6 +5,7 @@
 // 卡片窗口只建不显示。
 
 import AppKit
+import Carbon.HIToolbox
 import Testing
 
 @testable import KittyTools
@@ -21,12 +22,16 @@ struct VideoCardTests {
 
   @Test func menuHasNoSaveOrPinButTrash() throws {
     let video = card(URL(filePath: "/tmp/录屏 a.mp4"))
-    // 第 7 批：「转成 GIF」紧跟「拷贝」；第二轮体检 R1：后面再跟「压缩」；2026-10-26：末尾多「在历史里看」
+    // 第 7 批：「转成 GIF」紧跟「拷贝」；第二轮体检 R1：后面再跟「压缩」；2026-10-26：末尾多「在历史里看」；
+    // 产品体检 C5 N2：「拷贝」后面「共享…」，「打开」后面「用 QuickTime Player 修剪」
     #expect(
-      video.menu == [[.copy, .gif, .compress, .open, .reveal, .history], [.trash], [.close]])
+      video.menu == [
+        [.copy, .share, .gif, .compress, .open, .trim, .reveal, .history], [.trash], [.close],
+      ])
     #expect(
       video.menu.flatMap { $0 }.map(\.title) == [
-        "拷贝", "转成 GIF", "压缩", "打开", "在访达中显示", "在历史里看", "移到废纸篓", "关闭",
+        "拷贝", "共享…", "转成 GIF", "压缩", "打开", "用 QuickTime Player 修剪", "在访达中显示", "在历史里看",
+        "移到废纸篓", "关闭",
       ])
     #expect(video.canCompress)
     // 压缩出来的那张视频卡：能转 GIF，不能再压
@@ -34,21 +39,27 @@ struct VideoCardTests {
       file: .video(URL(filePath: "/tmp/录屏 a 压缩版.mp4"), seconds: 83), poster: nil,
       source: Self.rect, rect: Self.rect, screen: nil, panel: NSPanel(), shelf: ShotShelf(),
       isCompressed: true)
-    #expect(compressed.menu == [[.copy, .gif, .open, .reveal, .history], [.trash], [.close]])
+    #expect(
+      compressed.menu == [
+        [.copy, .share, .gif, .open, .trim, .reveal, .history], [.trash], [.close],
+      ])
     #expect(!compressed.canCompress && compressed.accessibilityName == "录屏，1 分 23 秒")
     #expect(video.accessibilityName == "录屏，1 分 23 秒")
     #expect(video.badge.folder == FileManager.default.displayName(atPath: "/tmp"))
-    // 截图卡的菜单不变：拷贝 / 存储 / 钉图 /（存过的）在访达中显示 ｜ 关闭，没有移到废纸篓
+    // 截图卡的菜单：拷贝 / 存储 / 共享… / 改标注 / 钉图 /（存过的）在访达中显示 ｜ 关闭，没有移到废纸篓
     let image = try #require(
       CGContext(
         data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpaceCreateDeviceRGB(),
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
     for (badge, menu) in [
-      (FlyCard.Badge.copied, [[ShelfCard.Command.copy, .save, .edit, .pin, .history], [.close]]),
+      (
+        FlyCard.Badge.copied,
+        [[ShelfCard.Command.copy, .save, .share, .edit, .pin, .history], [.close]]
+      ),
       (
         .saved(URL(filePath: "/nonexistent/a.png")),
-        [[.copy, .save, .edit, .pin, .reveal, .history], [.close]]
+        [[.copy, .save, .share, .edit, .pin, .reveal, .history], [.close]]
       ),
     ] {
       let shot = ShelfCard(
@@ -64,7 +75,8 @@ struct VideoCardTests {
     let shelf = ShotShelf()
     shelf.historyIsOn = { false }
     let video = card(URL(filePath: "/tmp/录屏 a.mp4"), shelf: shelf)
-    #expect(video.menu == [[.copy, .gif, .compress, .open, .reveal], [.trash], [.close]])
+    #expect(
+      video.menu == [[.copy, .share, .gif, .compress, .open, .trim, .reveal], [.trash], [.close]])
     let image = try #require(
       CGContext(
         data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
@@ -129,7 +141,7 @@ struct VideoCardTests {
     #expect(audio.kind == .audio(file, seconds: 83))
     #expect(audio.kind.recording?.medium == .audio)
     // 没有「转成 GIF」；末尾同别的卡多一条「在历史里看」（2026-10-26）
-    #expect(audio.menu == [[.copy, .open, .reveal, .history], [.trash], [.close]])
+    #expect(audio.menu == [[.copy, .share, .open, .reveal, .history], [.trash], [.close]])
     #expect(audio.accessibilityName == "录音，1 分 23 秒")
     #expect(audio.badge.folder == FileManager.default.displayName(atPath: folder.path))
     audio.perform(.copy)
@@ -152,12 +164,50 @@ struct VideoCardTests {
       file: .gif(file), poster: nil, source: Self.rect, rect: Self.rect, screen: nil,
       panel: NSPanel(), shelf: shelf)
     #expect(gif.kind.file == file && gif.kind.recording == nil)
-    #expect(gif.menu == [[.copy, .open, .reveal, .history], [.trash], [.close]])
+    #expect(gif.menu == [[.copy, .share, .open, .reveal, .history], [.trash], [.close]])
     #expect(!gif.canCompress)
     #expect(gif.accessibilityName == "GIF 动图")
     #expect(gif.badge.folder == FileManager.default.displayName(atPath: folder.path))
     #expect(gif.fileURL == file)
     gif.perform(.copy)
     #expect(copied == [file])
+  }
+
+  /// 指针在缩略图 / 晾衣绳的卡片上时的按键（第五轮体检 A3）：⌘C 拷贝、⌘S 存储、Esc 关；按字符认 C、S（换了键盘布局也对），
+  /// 带别的修饰键、别的键都不认（面板把键盘还回去）。录屏卡没有「存储」：⌘S 不认
+  @Test func hoverKeysMapToCardCommands() throws {
+    func command(_ key: String, _ code: Int, _ flags: NSEvent.ModifierFlags = []) -> ShelfCard
+      .Command?
+    {
+      HoverKeyPanel.command(key: key, keyCode: code, flags: flags)
+    }
+    #expect(command("c", kVK_ANSI_C, .command) == .copy)
+    // 字符是 C 就算（Dvorak 上 C 不在 C 键位）
+    #expect(command("C", kVK_ANSI_J, [.command, .capsLock]) == .copy)
+    #expect(command("s", kVK_ANSI_S, .command) == .save)
+    #expect(command("\u{1b}", kVK_Escape) == .close)
+    #expect(command("\u{1b}", kVK_Escape, .shift) == nil)
+    #expect(command("c", kVK_ANSI_C) == nil)
+    #expect(command("c", kVK_ANSI_C, [.command, .shift]) == nil)
+    // 空格不接：没有现成的快速查看（拿去「用默认 App 打开」不对）
+    #expect(command(" ", kVK_Space) == nil)
+    // 什么时候拿键盘（评审 1）：允许、指针下面就是这扇窗口、最近 1 秒没按过键、键盘不在本 App 别的窗口里，缺一样都不拿
+    func takes(
+      allowed: Bool = true, under: Bool = true, since: TimeInterval = 5, own: Bool = false
+    ) -> Bool {
+      HoverKeyPanel.takesKeyboard(
+        allowed: allowed, underPointer: under, secondsSinceKey: since, keyboardInOwnWindow: own)
+    }
+    #expect(takes())
+    #expect(takes(since: HoverKeyPanel.quiet))
+    #expect(!takes(allowed: false) && !takes(under: false))
+    #expect(!takes(since: 0.3) && !takes(own: true))
+    let video = card(URL(filePath: "/tmp/录屏 a.mp4"))
+    let save = try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+        context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false,
+        keyCode: UInt16(kVK_ANSI_S)))
+    #expect(!video.key(save))
   }
 }

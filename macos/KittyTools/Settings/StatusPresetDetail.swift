@@ -1,5 +1,6 @@
 // 设置 › 状态屏 › 某个状态（详情页，从列表推进来；同 SearchEngineDetail / TranslateServiceDetail 的形式）：
-// 页头 40 pt 图标 + 标题 + 摘要（在表单外面，和列表页的页头同一个位置），下面分组表单：标题、说明、图标（一格「无」+ 16 个表情）、样式（三选一，下面一块
+// 页头 40 pt 图标 + 标题 + 摘要（在表单外面，和列表页的页头同一个位置），下面分组表单：标题、说明、图标（一格「无」+ 16 个表情）、样式（分段；
+// 不遮屏多一行「鼠标和触控板也拦」，告示、透出多一行「显示时间」（issue #61），下面一块
 // 预览：StatusScreenView.swift 的 StatusPreview，真的画面缩小，表情会动）、电源、自动结束，最后是删除（至少留一个；
 // 自己加的、改过的先确认）。
 // 改动即时写回偏好里的 JSON 列表（和 StatusScreenTab 读写同一个键），存之前过 StatusPreset.sanitized。
@@ -86,9 +87,20 @@ struct StatusPresetDetail: View {
           ForEach(StatusPreset.Look.allCases, id: \.self) { Text($0.title).tag($0) }
         } label: {
           Text("样式")
-          Text(editing.style.explanation)
+          Text(editing.styleExplanation)
         }
         .pickerStyle(.segmented)
+        // 不遮屏才分拦不拦鼠标（issue #60 B2）：键盘一直拦；关掉时鼠标能用，按住胶囊或从菜单栏退出
+        if editing.style == .clear {
+          Toggle("鼠标和触控板也拦", isOn: binding.blocksPointer)
+        }
+        // 告示下面那行「几点开始 · 已经多久」（issue #61：不想让人看出离开了多久）；熄屏、不遮屏本来就没有
+        if editing.style.hasClock {
+          Toggle(isOn: binding.showsTime) {
+            Text("显示时间")
+            Text("几点开始、过了多久；定了自动结束的是还剩多久")
+          }
+        }
         StatusPreview(preset: stored, animated: true)
       }
       Section {
@@ -355,9 +367,12 @@ struct EmojiPackToggle: View {
     "除了自带的状态和示例提醒用的几个，表情的动画第一次用到时从 Kitty Tools 在 GitHub 上的发布页下载（一个约 0.2 MB，不带任何个人信息），存在这台 Mac 上、最多 50 MB；没下好、没联网时先显示缩略图。"
 
   var body: some View {
-    Toggle(isOn: $downloads) {
-      Text("自动下载动画表情")
-      Text("关掉后还没下好的动画表情先显示缩略图、不动，已经下好的照样动")
+    // 联网下载、存多少在 ⓘ 里（设置改版 S5）
+    SettingRow(
+      title: "自动下载动画表情", subtitle: "关掉后没下好的先显示缩略图", info: Self.footnote
+    ) {
+      Toggle("自动下载动画表情", isOn: $downloads)
+        .toggleStyle(.switch)
     }
   }
 }

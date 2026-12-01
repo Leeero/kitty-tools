@@ -2,7 +2,7 @@
 // 「现在」——在不在保持唤醒、还剩多久（每分钟走一下），没开时选一档「开始」，开着时「停止」；
 // 「屏幕」——屏幕也不熄（默认开；关掉只防系统睡眠）；
 // 「定时」——按时段自动保持唤醒（默认关）：哪几天、从几点到几点（或全天），跟着这台 Mac 不同步；
-// 最后「关于这个插件」：后台、同步，和「移除」（关掉开关，设置留着；移除后这一页就不在侧栏了，SettingsRoot 带回「全部插件」）。
+// 最后「关于这个插件」：后台、同步，和「移除」（关掉开关，设置留着；移除后这一页就看不到了，SettingsRoot 带回插件页）。
 
 import SwiftUI
 
@@ -42,15 +42,17 @@ struct KeepAwakeTab: View {
           }
         }
       } header: {
-        Text("现在")
-      } footer: {
-        SectionFootnote("也能在菜单栏、主界面里开，或者在启动器里输入「awake 2小时」「保持唤醒 到18点」。重启电脑、退出 Kitty Tools 后不再保持。")
+        InfoHeader(
+          "现在", info: "也能在菜单栏、主界面里开，或者在启动器里输入「awake 2小时」「保持唤醒 到18点」。重启电脑、退出 Kitty Tools 后不再保持。"
+        )
+        .settingsAnchor(.keepAwakeNow)
       }
       Section {
         Toggle(isOn: $display) {
           Text("屏幕也不熄")
           Text("关掉就只防系统睡眠，屏幕照常熄灭（后台下载、跑任务时省电）")
         }
+        .settingsAnchor(.keepAwakeDisplay)
       } header: {
         Text("屏幕")
       }
@@ -59,6 +61,7 @@ struct KeepAwakeTab: View {
           Text("按时段自动保持唤醒")
           Text("在时段里自动开始、出了时段自动停；手动开的那一段优先")
         }
+        .settingsAnchor(.keepAwakeSchedule)
         Group {
           WeekdayRow(
             days: Binding {
@@ -75,15 +78,14 @@ struct KeepAwakeTab: View {
         .disabled(!schedule.isOn)
         .opacity(schedule.isOn ? 1 : Style.disabledOpacity)
       } header: {
-        Text("定时")
-      } footer: {
-        SectionFootnote(
-          "结束早于开始就是跨过半夜（22:00 到 2:00 管到第二天凌晨）。定时跟着这台 Mac，不同步。合上盖子时系统照样会睡（接着电源和外接显示器时除外）。"
-        )
+        InfoHeader(
+          "定时",
+          info: "结束早于开始就是跨过半夜（22:00 到 2:00 管到第二天凌晨）。定时跟着这台 Mac，不同步。合上盖子时系统照样会睡（接着电源和外接显示器时除外）。")
       }
       PluginAboutSection(plugin: .keepAwake)
     }
     .formStyle(.grouped)
+    .settingsScrollTarget()
   }
 
   private var schedule: KeepAwakePlan.Schedule { .decode(scheduleText) }

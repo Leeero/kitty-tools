@@ -355,14 +355,25 @@ struct IslandLevelSymbol: View {
   }
 }
 
-/// 音量 / 亮度提示的细条：4 pt 高的胶囊，白色填充（静音时整条暗着）；条跟着键走得很快（一秒十几格），用 0.08 秒的线性跟上
+/// 音量 / 亮度提示的细条：4 pt 高的胶囊，白色填充（静音时整条暗着）；条跟着键走得很快（一秒十几格），用 0.08 秒的线性跟上。
+/// 到头了还在按（100% 再按 +、0 再按 −；Island.levelBumps 每变一次）：整条往那一头多顶出 bumpReach、用 snap 的弹簧弹回，
+/// 连按每一下都弹（第五轮体检 U13，同类刘海工具和 iPhone 的「到头了」）；减弱动态效果时不动。
+/// 播放的触发是自己的计数 pushes：keyframeAnimator 在视图第一次出现时不播，岛上原本没有这一条（空刘海、从耳朵过来、
+/// 音量换亮度换了视图）时那一下「到头」在细条插进来之前就记了——出现时 level.pushed 就等入场走完补播一次（评审 2）
 struct IslandLevelBar: View {
   let level: Island.Level
   /// 用强调色填（设置 › 刘海岛「音量和亮度」，默认白）
   var accent = false
+  var bumps = 0
+  @State private var pushes = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  /// 到头再按时多顶出去多少（pt）
+  static let bumpReach: CGFloat = 6
+
   var body: some View {
+    // 顶向哪一头：在高的那一头（100%）往右，在 0 往左
+    let up = level.shown > 0.5
     Capsule().fill(.white.opacity(0.22))
       .overlay(alignment: .leading) {
         GeometryReader { proxy in
@@ -372,6 +383,32 @@ struct IslandLevelBar: View {
         }
       }
       .frame(height: 4)
+      .onChange(of: bumps) { pushes += 1 }
+      .task {
+        // 入场（形体长开约 0.4 秒、细条糊着进来）走得差不多了再弹，不然被入场盖住看不出
+        guard level.pushed else { return }
+        try? await Task.sleep(for: .milliseconds(300))
+        if !Task.isCancelled { pushes += 1 }
+      }
+      .keyframeAnimator(initialValue: CGFloat(0), trigger: pushes) { bar, push in
+        // 只是渲染变换（横着拉长、钉住另一头），不重排；push 是多出来的点数，按条的宽度换成倍数
+        bar.visualEffect { bar, proxy in
+          bar.scaleEffect(
+            x: proxy.size.width > 0 ? 1 + push / proxy.size.width : 1, y: 1,
+            anchor: up ? .leading : .trailing)
+        }
+      } keyframes: { _ in
+        KeyframeTrack {
+          CubicKeyframe(reduceMotion ? 0 : Self.bumpReach, duration: 0.07)
+          SpringKeyframe(0, spring: Self.bounceBack)
+        }
+      }
+  }
+
+  /// 弹回的弹簧：Whisker 的 snap（键盘驱动的反馈）
+  private static var bounceBack: Spring {
+    let (duration, bounce) = Style.Motion.snap.parameters ?? (0.16, 0.15)
+    return Spring(duration: duration, bounce: bounce)
   }
 }
 
@@ -386,6 +423,8 @@ struct IslandLevelWings: View {
   /// 音量 / 亮度的细条用强调色、细条旁边写百分比（设置 › 刘海岛「音量和亮度」，2026-11-17 照 Alcove）
   var accent = false
   var percent = false
+  /// 到头再按了几次（Island.levelBumps，U13）
+  var bumps = 0
   @Environment(\.islandLevelRide) private var ride
 
   var body: some View {
@@ -396,7 +435,7 @@ struct IslandLevelWings: View {
           IslandLevelSymbol(level: level, size: 14).frame(width: level.kind == .toggle ? 16 : 22)
         }
         if level.kind == .toggle {
-          // 专注模式的名字长短不一：每侧伸出多宽已经照名字量过（SystemFocus.wing），再长的截掉尾巴
+          // 专注模式的名字长短不一：每侧伸出多宽已经照名字量过（Level.wing），再长的截掉尾巴
           Text(verbatim: level.title)
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white.opacity(0.95))
@@ -429,15 +468,15 @@ struct IslandLevelWings: View {
             .animation(Style.Motion.snap.animation(), value: level.fraction > 0)
         } else {
           HStack(spacing: 6) {
-            IslandLevelBar(level: level, accent: accent).frame(width: percent ? 40 : 68)
+            IslandLevelBar(level: level, accent: accent, bumps: bumps)
             if percent {
-              Text(verbatim: "\(Int((level.shown * 100).rounded()))%")
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-                .frame(width: 30, alignment: .trailing)
+              IslandPercent(
+                fraction: level.shown, font: .system(size: 11, weight: .semibold).monospacedDigit())
             }
           }
+          // 细条 68；写百分比时那一格（按「100%」排出来的宽，IslandPercent）从同一段里让出来：整段 76——同原来的
+          // 40 + 6 + 30，离外缘 12、离刘海 2，细条起点不动——细条拿剩下的，37（issue #64）
+          .frame(width: percent ? 76 : 68)
         }
       }
       .padding(.trailing, 12)
@@ -448,6 +487,26 @@ struct IslandLevelWings: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(level.reading.label)
     .accessibilityValue(level.reading.value)
+  }
+}
+
+/// 音量 / 亮度旁边的百分比（刘海两边、没有刘海的那一行、播放卡片的音量滑杆共用）：右对齐，那一格由藏着的「100%」用同一个
+/// 字体撑开——等宽数字，0–99% 都比它窄：换数不挪位置，到 100% 也整个放得下，字号字重换了跟着变。原来三处各拍一个宽度，
+/// 刘海两边那格 11 pt semibold 给了 30，「100%」排出来 32.9，被截成「10…」（issue #64）
+struct IslandPercent: View {
+  let fraction: Double
+  let font: Font
+  var opacity = 0.92
+
+  var body: some View {
+    Text(verbatim: "100%").hidden()
+      .overlay(alignment: .trailing) {
+        Text(verbatim: "\(Int((fraction * 100).rounded()))%").fixedSize()
+      }
+      .font(font)
+      .foregroundStyle(.white.opacity(opacity))
+      .lineLimit(1)
+      .fixedSize()
   }
 }
 
@@ -508,6 +567,17 @@ extension Island.Level {
       : String(localized: "island.focusOff", defaultValue: "关", comment: "刘海岛：专注模式关掉了")
   }
 
+  /// 刘海两边各伸出多宽：照左边的名字量（SystemFocus.wing：最窄 90、最宽 160），每一种都一样——左边是前边距（电源的提示
+  /// 13，别的 11）+ 符号的框（专注模式 16、别的 22，电源的没有）+ 6 + 名字，离刘海再留 8，同 IslandLevelWings 的排法。
+  /// 音量和静音原地换，取两个名字里宽的那个（按静音时不变宽窄）。原来只有专注模式、电源量过，音量、亮度、耳机定死 90：
+  /// 英文的「Brightness」「Connected」要 107、108，多出来的伸进刘海底下看不见（issue #64 排查时）
+  var wing: CGFloat {
+    let bare = kind == .device && glyph == nil
+    let extra: CGFloat = bare ? 13 + 8 : 11 + (kind == .toggle ? 16 : 22) + 6 + 8
+    let names = kind == .volume ? [String(localized: "音量"), String(localized: "静音")] : [title]
+    return names.map { SystemFocus.wing(for: $0, extra: extra) }.max() ?? Island.levelWing
+  }
+
   /// 开 / 关那一类的颜色：开着是它自己的颜色（专注模式的颜色、低电量模式的黄），关掉是暗白
   var toggleColor: Color {
     fraction > 0 ? Color(nsColor: SystemFocus.color(named: tint)) : .white.opacity(0.55)
@@ -530,6 +600,8 @@ struct IslandLevelRow: View {
   let level: Island.Level
   /// 细条用强调色（设置 › 刘海岛「音量和亮度」）
   var accent = false
+  /// 到头再按了几次（Island.levelBumps，U13）
+  var bumps = 0
 
   var body: some View {
     HStack(spacing: 10) {
@@ -559,12 +631,9 @@ struct IslandLevelRow: View {
           .fixedSize(horizontal: true, vertical: false)
         IslandBattery(fraction: level.battery, tone: level.tone)
       } else {
-        IslandLevelBar(level: level, accent: accent).frame(width: 160)
-        Text("\(Int((level.shown * 100).rounded()))%")
-          .font(.system(size: 12, weight: .semibold).monospacedDigit())
-          .foregroundStyle(.white.opacity(0.92))
-          .lineLimit(1)
-          .frame(width: 40, alignment: .trailing)
+        IslandLevelBar(level: level, accent: accent, bumps: bumps).frame(width: 160)
+        IslandPercent(
+          fraction: level.shown, font: .system(size: 12, weight: .semibold).monospacedDigit())
       }
     }
     .frame(height: Island.chin)
@@ -619,11 +688,7 @@ struct IslandVolume: View {
         }
         .frame(height: 18)
       }
-      Text("\(Int((shown * 100).rounded()))%")
-        .font(.system(size: 11).monospacedDigit())
-        .foregroundStyle(.white.opacity(0.5))
-        .lineLimit(1)
-        .frame(width: 34, alignment: .trailing)
+      IslandPercent(fraction: shown, font: .system(size: 11).monospacedDigit(), opacity: 0.5)
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("输出音量")
@@ -902,6 +967,8 @@ struct IslandTransport: View {
       Image(systemName: symbol)
         .font(.system(size: size, weight: .semibold))
         .foregroundStyle(.white.opacity(enabled ? 0.95 : 0.3))
+        // 三角按视觉重心摆（产品体检 V1）：播放 ↔ 暂停换符号时偏移跟着换，和符号替换一起走动画
+        .offset(Style.opticalOffset(symbol, size: size))
         .contentTransition(.symbolEffect(.replace))
         // 符号替换只在带动画的事务里走（快照是播放器报回来才换的，不在 withAnimation 里）
         .animation(Style.Motion.snap.animation(), value: symbol)
@@ -1006,8 +1073,10 @@ struct IslandSkipArrow: View {
     RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
       .fill(.black.opacity(0.45))
       .overlay {
-        Image(systemName: skip?.forward ?? true ? "forward.fill" : "backward.fill")
+        let symbol = skip?.forward ?? true ? "forward.fill" : "backward.fill"
+        Image(systemName: symbol)
           .font(.system(size: size * 0.42, weight: .semibold))
+          .offset(Style.opticalOffset(symbol, size: size * 0.42))  // 产品体检 V1
           .foregroundStyle(.white)
       }
       .opacity(shown ? 1 : 0)

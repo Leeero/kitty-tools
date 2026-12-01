@@ -123,16 +123,12 @@ final class Launchpad {
     prepare()
     // 已经画好的不再画；启动时启动台还关着、刚打开的话这里补上
     icons.prewarm(catalog, pixelSize: Self.iconPixelSize)
-    guard
-      let screen = NSScreen.screens.first(where: {
-        NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
-      }) ?? NSScreen.main
-    else { return false }
+    guard let screen = NSScreen.underMouse else { return false }
     self.screen = screen
     let capacity = Self.capacity
     let stored = LaunchpadLayout.stored(in: .standard)
     let plan = LaunchpadLayout.openingPlan(
-      stored: stored, apps: catalog.map(\.ref), defaults: Self.defaultApps(catalog),
+      stored: stored, apps: layoutApps.map(\.ref), defaults: Self.defaultApps(layoutApps),
       capacity: capacity)
     let layout = plan.layout
     var notice: (title: LocalizedStringResource, detail: LocalizedStringResource?, symbol: String)?
@@ -163,6 +159,7 @@ final class Launchpad {
     model.boost = { [weak self] item, query in
       self?.usage?.boost(for: item, query: query) ?? (0, 0)
     }
+    model.frequent = frequentApps(limit: Self.columns)
     model.onLayoutChange = { [weak self] layout in self?.save(layout) }
     model.appAliasesText = { UserDefaults.standard.string(forKey: Prefs.launcherAppAliases) ?? "" }
     model.onDeleteApp = { [weak self] app in self?.delete(app) }
@@ -477,11 +474,11 @@ final class Launchpad {
   private func watchPinch() {
     pinchWatchdog?.cancel()
     pinchWatchdog = Task { [weak self] in
-      var last = TouchpadWatcher.framesSeen
+      var last = Touchpad.framesSeen
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(500))
         guard !Task.isCancelled, let self, let gesture = self.pinchTracking else { return }
-        let now = TouchpadWatcher.framesSeen
+        let now = Touchpad.framesSeen
         if now == last {
           self.pinchTracking = nil
           self.finishPinch(gesture, completes: false, velocity: 0)
@@ -551,7 +548,7 @@ final class Launchpad {
       return
     }
     mergePending = false
-    let updated = model.layout.merged(apps: catalog.map(\.ref), capacity: Self.capacity)
+    let updated = model.layout.merged(apps: layoutApps.map(\.ref), capacity: Self.capacity)
     guard updated != model.layout else { return }
     model.replace(layout: updated)
     save(updated)
@@ -581,7 +578,7 @@ final class Launchpad {
     // 系统里根本没有旧启动台的库（新 Mac、新账户）：直接按默认排法，不挂「正在按原来的启动台排列…」、也不出结果提示
     // （第四轮体检 U13⑦；面板上本来就是默认排法；只看文件在不在，不读库）
     guard LaunchpadImport.systemDatabaseExists() else {
-      let layout = LaunchpadLayout.defaultLayout(Self.defaultApps(catalog), capacity: capacity)
+      let layout = LaunchpadLayout.defaultLayout(Self.defaultApps(layoutApps), capacity: capacity)
       save(layout)
       replaceOpenLayout(layout)
       return
@@ -601,10 +598,11 @@ final class Launchpad {
       let layout: LaunchpadLayout
       let detail: LocalizedStringResource?
       if let result, !result.layout.tiles.isEmpty {
-        layout = result.layout.merged(apps: self.catalog.map(\.ref), capacity: capacity)
+        layout = result.layout.merged(apps: self.layoutApps.map(\.ref), capacity: capacity)
         detail = result.skipped > 0 ? "跳过 \(result.skipped) 个已经卸掉的 App" : nil
       } else {
-        layout = LaunchpadLayout.defaultLayout(Self.defaultApps(self.catalog), capacity: capacity)
+        layout = LaunchpadLayout.defaultLayout(
+          Self.defaultApps(self.layoutApps), capacity: capacity)
         detail = nil
       }
       self.save(layout)
@@ -617,6 +615,46 @@ final class Launchpad {
 
   /// 本机 App 现在有没有（删 App 前确认用）
   func app(id: String) -> LaunchpadProjectApp? { catalog.first { $0.id == id } }
+
+  /// 排进网格的 App：本机目录去掉设置里隐藏的（issue #44）。排布、默认排法、导入后合并都用它，等于隐藏的当成没装；
+  /// 搜索、按 id 打开、图标用的还是整个目录（隐藏的照样搜得到）。导入读旧库时给的也是整个目录，不然隐藏的会被说成「已经卸掉」
+  private var layoutApps: [LaunchpadProjectApp] {
+    let hidden = Self.hiddenIDs
+    return hidden.isEmpty ? catalog : catalog.filter { !hidden.contains($0.id) }
+  }
+
+  static var hiddenIDs: Set<String> {
+    Self.hiddenIDs(UserDefaults.standard.string(forKey: Prefs.launchpadHiddenApps) ?? "")
+  }
+
+  nonisolated static func hiddenIDs(_ text: String) -> Set<String> {
+    Set(text.split(separator: "\n").map(String.init))
+  }
+
+  /// 常用那一排（设置里开着才有）：按系统记的使用（Spotlight 的 kMDItemUsedDates，28 天衰减，程序坞、访达打开的都算）
+  /// 加上在启动器 / 启动台里打开的次数（LauncherUsage 的全局分，14 天衰减）排，隐藏的不要
+  private func frequentApps(limit: Int) -> [LaunchpadAppRef] {
+    guard UserDefaults.standard.bool(forKey: Prefs.launchpadFrequentRow) else { return [] }
+    return Self.frequent(
+      layoutApps.map { app in
+        (
+          app.ref, app.name,
+          app.item.systemUse + (usage?.boost(for: app.item, query: "").global ?? 0)
+        )
+      }, limit: limit)
+  }
+
+  /// 排常用（纯函数）：分高的在前、同分按名字；没用过（0 分）的不上
+  nonisolated static func frequent(
+    _ scored: [(ref: LaunchpadAppRef, name: String, score: Double)], limit: Int
+  ) -> [LaunchpadAppRef] {
+    scored.filter { $0.score > 0 }
+      .sorted {
+        $0.score != $1.score
+          ? $0.score > $1.score : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+      }
+      .prefix(max(limit, 0)).map(\.ref)
+  }
 
   var apps: [LaunchpadProjectApp] { catalog }
 
@@ -681,7 +719,7 @@ final class Launchpad {
   // MARK: 捏合和触发角（R7 / R8）
 
   /// 私有框架在这台 Mac 上能不能用（设置页那一行据此显示 / 灰掉）
-  var pinchAvailable: Bool { TouchpadWatcher.libraryAvailable }
+  var pinchAvailable: Bool { Touchpad.libraryAvailable }
 
   /// 系统的捏合手势还开着没有（设置页每次出现读一次，不轮询）
   var systemPinchIsOn: Bool { TrackpadSystemGesture.systemPinchIsOn() }
@@ -753,7 +791,7 @@ final class Launchpad {
       }
       let old = LaunchpadLayout.load(from: .standard)
       self.setUndoLayout(old)
-      let merged = result.layout.merged(apps: self.catalog.map(\.ref), capacity: capacity)
+      let merged = result.layout.merged(apps: self.layoutApps.map(\.ref), capacity: capacity)
       self.save(merged)
       self.replaceOpenLayout(merged)
       // 之前没存过布局就没东西可撤：岛上不带「撤销」（G25）
@@ -788,7 +826,8 @@ final class Launchpad {
       return
     }
     let old = LaunchpadLayout.load(from: .standard)
-    let layout = LaunchpadLayout.defaultLayout(Self.defaultApps(catalog), capacity: Self.capacity)
+    let layout = LaunchpadLayout.defaultLayout(
+      Self.defaultApps(layoutApps), capacity: Self.capacity)
     setUndoLayout(old)
     save(layout)
     replaceOpenLayout(layout)

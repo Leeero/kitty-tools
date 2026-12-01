@@ -16,6 +16,8 @@
 // 隐藏后靠再打开一次本 App 回到主界面（AppDelegate.applicationShouldHandleReopen，设置从那里一键过去），退出在启动器里（MenuExtra.quit）。
 // 有新版本时图标右上角一个强调色小圆点（updateVersion，2026-10-06）：常驻到更新为止，点开菜单最上面就是「更新到 x…」。
 // 暂停记录剪贴板时右下角一个灰色的暂停角标（clipboardPaused，第四轮体检 X13）：暂停只在这次运行里有效，很容易忘了。
+// 别的 App 开着安全输入、挡着只带 ⌥ 的快捷键时，同一个位置换成橙色小锁（secureInput，issue #27 2026-11-20）：按了没反应时
+// 看一眼就知道为什么，悬停说是谁开着、怎么关；两样同时有时显示锁。
 
 import AppKit
 import Carbon.HIToolbox
@@ -30,12 +32,16 @@ final class StatusItem: NSObject, NSMenuDelegate {
   var openHome: (NSRect) -> Void = { _ in }
   var closeHome: () -> Void = {}
   var homeIsOpen: () -> Bool = { false }
+  /// 左键也出菜单（在状态屏里，issue #60 B6）
+  var prefersMenu: () -> Bool = { false }
   private var isWorking = false
   private var isApplying = false
   /// 按钮上现在是哪种图（nil = 还没设）
   private var style: IconStyle?
-  private let badge = BadgeDot()
-  private let pauseBadge = BadgeDot(paused: true)
+  private let badge = BadgeDot(.update)
+  private let pauseBadge = BadgeDot(.paused)
+  private let lockBadge = BadgeDot(.lock)
+  private let statusBadge = BadgeDot(.statusScreen)
   /// 有新版本（Updater.available 的版本号，AppDelegate 给）：图标右上角出小圆点、悬停提示写版本号；nil = 没有
   var updateVersion: String? {
     didSet { if updateVersion != oldValue { applyBadge() } }
@@ -44,6 +50,16 @@ final class StatusItem: NSObject, NSMenuDelegate {
   var clipboardPaused = false {
     didSet { if clipboardPaused != oldValue { applyBadge() } }
   }
+  /// 安全输入挡着只带 ⌥ 的快捷键（HotKeyCenter.onSecureInputChange）：右下角橙色小锁（压过暂停角标），悬停说是谁开着、怎么关
+  var secureInput: HotKeyCenter.SecureInputBlock? {
+    didSet { if secureInput != oldValue { applyBadge() } }
+  }
+  /// 在状态屏里（issue #60 B5，不遮屏时屏幕上看得到菜单栏）：右下角状态屏家族色的小圆点（压过暂停角标，让小锁），
+  /// 悬停写怎么退出（StatusScreen.exitWording）；不在 nil
+  var statusScreenExit: String? {
+    didSet { if statusScreenExit != oldValue { applyBadge() } }
+  }
+  private var statusScreenOn: Bool { statusScreenExit != nil }
 
   /// 图标样式（设置 › 通用「图标样式」）：单色 = 角色剪影模板图（跟着菜单栏深浅反色）；彩色 = 完整的 App 图标
   /// （不反色，菜单打开时的高亮上也保持原色）
@@ -68,9 +84,12 @@ final class StatusItem: NSObject, NSMenuDelegate {
     return image
   }()
 
-  /// 只画一次（设置页每次重画都要读它）
+  /// 彩色 = 平面 App 图标的主体（资源里的 ColorIcon16：brand-icons.swift 从 1024 px 那张裁掉四周留白、按主体外形去掉
+  /// 底角的烘焙阴影，预先画成 16 pt 的 @1x / @2x；不用 16 / 32 px 手调简化版）。16 pt 高，和单色剪影的视觉高度一样；按钮仍是
+  /// squareLength，换样式宽度不跳。不从 NSApp.applicationIconImage 现画（2026-11-24 美化 V6）：26 起它是系统按图标风格
+  /// （深色 / 着色 / 透明）渲的分层图标，菜单栏上的彩色图标不该跟着程序坞的风格变色
   static let colorIcon: NSImage = {
-    let image = menuBarImage(from: NSApp.applicationIconImage)
+    let image = NSImage(named: "ColorIcon16") ?? NSImage(size: NSSize(width: 16, height: 16))
     image.accessibilityDescription = "Kitty Tools"
     return image
   }()
@@ -122,18 +141,22 @@ final class StatusItem: NSObject, NSMenuDelegate {
     applyBadge()
   }
 
-  /// 圆点贴在图标的右上角、暂停角标贴在右下角（两种图标大小不一样，换样式时跟着挪）。不做出场动画：后台查到新版本的那一刻没人在看
+  /// 圆点贴在图标的右上角、暂停角标 / 小锁贴在右下角（两种图标大小不一样，换样式时跟着挪）。不做出场动画：后台查到新版本的那一刻没人在看
   private func applyBadge() {
     guard let button = item.button else { return }
     let tips = [
+      secureInput.map { $0.summary + "\n" + $0.advice },
       updateVersion.map { String(localized: "有新版本 \($0)") },
       clipboardPaused ? String(localized: "已暂停记录剪贴板") : nil,
+      statusScreenExit,
     ].compactMap(\.self)
     button.toolTip = tips.isEmpty ? nil : tips.joined(separator: "\n")
     let icon = button.image?.size
     for (view, shown, frame) in [
       (badge, updateVersion != nil, Self.badgeFrame),
-      (pauseBadge, clipboardPaused, Self.pauseFrame),
+      (pauseBadge, clipboardPaused && secureInput == nil && !statusScreenOn, Self.pauseFrame),
+      (statusBadge, statusScreenOn && secureInput == nil, Self.pauseFrame),
+      (lockBadge, secureInput != nil, Self.pauseFrame),
     ] {
       guard shown, let icon else {
         view.removeFromSuperview()
@@ -153,7 +176,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
     return NSRect(x: x, y: flipped ? top : bottom, width: side, height: side)
   }
 
-  /// 暂停角标的位置（纯函数，单测）：直径 9，圆心压在图标的右下角往里 1 pt，不出按钮
+  /// 暂停角标、小锁的位置（纯函数，单测）：直径 9，圆心压在图标的右下角往里 1 pt，不出按钮
   static func pauseFrame(icon: NSSize, in bounds: NSRect, flipped: Bool) -> NSRect {
     let side: CGFloat = 9
     let x = min(bounds.midX + icon.width / 2 - side / 2 - 1, bounds.maxX - side)
@@ -162,75 +185,46 @@ final class StatusItem: NSObject, NSMenuDelegate {
     return NSRect(x: x, y: flipped ? bottom : top, width: side, height: side)
   }
 
-  /// 彩色图标 = 完整的 App 图标（程序坞、访达里那张）。不交给 NSImage 按菜单栏尺寸自己挑表示：16 pt 会挑到 16 / 32 px
-  /// 那两张手调简化版（Whisker §6）。取 1024 px 的大图，裁掉画布四周各 100 的留白、只留 824 的圆角方块主体，先在原分辨率上
-  /// 按主体外形（超椭圆，同 brand-icons.swift）去掉底角那点烘焙阴影（缩小后再裁的话边缘像素会混进阴影的黑），
-  /// 再高质量插值预先画成 @1x / @2x 两张位图。16 pt 高，和单色剪影的视觉高度一样；按钮仍是 squareLength，换样式宽度不跳
-  static func menuBarImage(from icon: NSImage, points: Int = 16) -> NSImage {
-    let image = NSImage(size: NSSize(width: points, height: points))
-    var proposed = CGRect(x: 0, y: 0, width: 1024, height: 1024)
-    guard let source = icon.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else {
-      return image
-    }
-    let unit = CGFloat(source.width) / 1024
-    let side = Int((824 * unit).rounded())
-    guard
-      let body = source.cropping(
-        to: CGRect(x: 100 * unit, y: 100 * unit, width: 824 * unit, height: 824 * unit)),
-      let shaped = bitmap(
-        side: side,
-        { context in
-          context.addPath(squircle(side: CGFloat(side)))
-          context.clip()
-          context.draw(body, in: CGRect(x: 0, y: 0, width: side, height: side))
-        })
-    else { return image }
-    for scale in 1...2 {
-      let pixels = points * scale
-      guard
-        let small = bitmap(
-          side: pixels,
-          { context in
-            context.interpolationQuality = .high
-            context.draw(shaped, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
-          })
-      else { continue }
-      let rep = NSBitmapImageRep(cgImage: small)
-      rep.size = image.size
-      image.addRepresentation(rep)
-    }
-    return image
-  }
-
-  /// 边长 side 像素的 sRGB 画布
-  private static func bitmap(side: Int, _ draw: (CGContext) -> Void) -> CGImage? {
-    guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-      let context = CGContext(
-        data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-    else { return nil }
-    draw(context)
-    return context.makeImage()
-  }
-
-  /// App 图标主体的外形：超椭圆 |x|⁵ + |y|⁵ = 1（macOS 图标的连续圆角，同 brand-icons.swift 的 squircle）
-  private static func squircle(side: CGFloat) -> CGPath {
-    let path = CGMutablePath()
-    let radius = side / 2
-    for step in 0..<256 {
-      let angle = CGFloat(step) / 256 * 2 * .pi
-      let point = CGPoint(
-        x: radius + radius * copysign(pow(abs(cos(angle)), 0.4), cos(angle)),
-        y: radius + radius * copysign(pow(abs(sin(angle)), 0.4), sin(angle)))
-      if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
-    }
-    path.closeSubpath()
-    return path
-  }
-
   func menuNeedsUpdate(_ menu: NSMenu) {
+    // 子菜单也挂着这个代理（下面换高亮的图），它们是跟着整个菜单一起建的，不在这里重建
+    guard menu === self.menu else { return }
     menu.removeAllItems()
+    Self.menuImages = [:]
     buildMenu(menu)
+    func adopt(_ menu: NSMenu) {
+      for case let submenu? in menu.items.map(\.submenu) {
+        submenu.delegate = self
+        adopt(submenu)
+      }
+    }
+    adopt(menu)
+  }
+
+  /// 高亮的那一行图标换成白色模板图、离开的换回家族色（第五轮体检 A4④）
+  func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+    // 这一层里别的都换回去（不靠 highlightedItem 在这一刻是不是旧的那项）
+    for other in menu.items where other !== item { Self.highlight(other, false) }
+    if let item { Self.highlight(item, true) }
+  }
+
+  /// 收起时这一层全换回彩色（子菜单收起时不一定先收到 willHighlight(nil)）
+  func menuDidClose(_ menu: NSMenu) {
+    for item in menu.items { Self.highlight(item, false) }
+  }
+
+  /// 菜单栏菜单里家族色的图标在高亮时换成模板图（第五轮体检 A4④）：系统的高亮是强调色的底、字反白，家族色的符号在上面
+  /// 几乎看不见；模板图跟着字一起反白。NSMenuItem 没有「高亮时的图」，由菜单的代理在 willHighlight 时换。
+  /// 记的是 addAction 放上去的两张图（彩色、模板），按菜单项认；每次重建菜单时清空。只换之后没被换掉的那张
+  /// （状态屏的状态行换成了表情，不动）
+  static var menuImages: [ObjectIdentifier: (colored: NSImage?, plain: NSImage)] = [:]
+
+  static func highlight(_ item: NSMenuItem, _ highlighted: Bool) {
+    guard let pair = menuImages[ObjectIdentifier(item)] else { return }
+    if highlighted, item.image === pair.colored {
+      item.image = pair.plain
+    } else if !highlighted, item.image === pair.plain {
+      item.image = pair.colored
+    }
   }
 
   /// 图标在屏幕上的位置（藏着时 nil）
@@ -252,6 +246,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
     #if compiler(>=6.4)
       if #available(macOS 27, *) { return }
     #endif
+    if prefersMenu() { return showMenu() }
     if homeIsOpen() { closeHome() } else { expand() }
   }
 
@@ -348,6 +343,11 @@ final class StatusItem: NSObject, NSMenuDelegate {
       didBegin expandedInterfaceSession: NSStatusItemExpandedInterfaceSession
     ) {
       if Self.showsMenu(NSApp.currentEvent) { return expandedInterfaceSession.cancel() }
+      // 在状态屏里：左键也出菜单（收掉系统的展开，自己从按钮上弹）
+      if prefersMenu() {
+        expandedInterfaceSession.cancel()
+        return showMenu()
+      }
       expand()
     }
 
@@ -358,13 +358,23 @@ final class StatusItem: NSObject, NSMenuDelegate {
   }
 #endif
 
-/// 菜单栏图标上「有新版本」的小圆点：强调色实心（现在该操作的东西），在 draw 里取色，跟着菜单栏的深浅和设置里的强调色走
+/// 菜单栏图标上的角标，在 draw 里取色，跟着菜单栏的深浅和设置里的强调色走
 private final class BadgeDot: NSView {
-  /// 灰底白色两竖的暂停角标（X13）；false = 强调色小圆点（有新版本）
-  private let paused: Bool
+  enum Kind {
+    /// 有新版本：强调色实心小圆点（现在该操作的东西）
+    case update
+    /// 暂停记录剪贴板：灰底白色两竖（X13）
+    case paused
+    /// 安全输入挡着快捷键：橙底白色小锁（警示色，同主界面那行橙字）
+    case lock
+    /// 在状态屏里：状态屏家族色（棕）底白色举手
+    case statusScreen
+  }
 
-  init(paused: Bool = false) {
-    self.paused = paused
+  private let kind: Kind
+
+  init(_ kind: Kind) {
+    self.kind = kind
     super.init(frame: .zero)
     wantsLayer = true
   }
@@ -372,10 +382,32 @@ private final class BadgeDot: NSView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override func draw(_ dirtyRect: NSRect) {
-    guard paused else {
+    switch kind {
+    case .update:
       NSColor(Style.brand).setFill()
-      return NSBezierPath(ovalIn: bounds).fill()
+      NSBezierPath(ovalIn: bounds).fill()
+    case .lock, .statusScreen:
+      (kind == .lock ? NSColor.systemOrange : NSColor(Style.Family.statusScreen)).setFill()
+      NSBezierPath(ovalIn: bounds).fill()
+      let config = NSImage.SymbolConfiguration(pointSize: bounds.height * 0.55, weight: .bold)
+        .applying(.init(paletteColors: [.white]))
+      guard
+        let lock = NSImage(
+          systemSymbolName: kind == .lock ? "lock.fill" : "hand.raised.fill",
+          accessibilityDescription: nil)?
+          .withSymbolConfiguration(config)
+      else { return }
+      let size = lock.size
+      lock.draw(
+        in: NSRect(
+          x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width,
+          height: size.height))
+    case .paused:
+      drawPause()
     }
+  }
+
+  private func drawPause() {
     NSColor.systemGray.setFill()
     NSBezierPath(ovalIn: bounds).fill()
     NSColor.white.setFill()
@@ -496,6 +528,11 @@ extension NSMenu {
     item.representedObject = run
     item.image = NSImage.symbol(symbol)?
       .withSymbolConfiguration(.init(hierarchicalColor: color))
+    // 高亮时换上的模板图（StatusItem.highlight）。具名的图是共用的一份：拷一份再改成模板
+    if let plain = NSImage.symbol(symbol)?.copy() as? NSImage {
+      plain.isTemplate = true
+      StatusItem.menuImages[ObjectIdentifier(item)] = (item.image, plain)
+    }
     item.keyEquivalentModifierMask = modifiers
     addItem(item)
     return item

@@ -12,12 +12,29 @@
 // 压缩（第二轮体检 R1，文件末尾）：视频卡上点「压缩」（ShelfCard.compress），用系统的导出把录好的文件压小、另存一份
 // 「<原名> 压缩版.mp4」，原文件不动。先写隐藏的临时名、做完再改名（第四轮体检 E24）。
 // VideoJob（文件最后）：转 GIF / 压缩这一件活的进度岛、取消、结果岛，视频卡、截图历史、晾衣绳共用（第四轮体检 U1）。
+// 修剪（产品体检 N2，文件开头 trimInQuickTime）：固定用 QuickTime Player 打开，三处共用。
 
 import AVFoundation
+import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
 enum VideoExport {
+  /// 「用 QuickTime Player 修剪」（产品体检 N2：修剪原来交给默认播放器，换成别的播放器的人就没有了）：录屏固定用 QuickTime Player
+  /// 打开，剪掉首尾在它的 编辑 › 修剪。系统自带、按 bundle id 找；万一找不到照默认 App 打开。
+  /// ponytail: 打开后不自动进修剪；应用内选起止点（转 GIF、压缩跟着裁）是以后的事
+  static func trimInQuickTime(_ url: URL) {
+    guard
+      let player = NSWorkspace.shared.urlForApplication(
+        withBundleIdentifier: "com.apple.QuickTimePlayerX")
+    else {
+      NSWorkspace.shared.open(url)
+      return
+    }
+    NSWorkspace.shared.open(
+      [url], withApplicationAt: player, configuration: NSWorkspace.OpenConfiguration())
+  }
+
   nonisolated static let frameRate = 15
   nonisolated static let maxSeconds: Double = 60
   nonisolated static let maxWidth: CGFloat = 960
@@ -210,8 +227,9 @@ enum VideoExport {
   /// 只按偏好里记的路径删（removePartials），不按名字认
   nonisolated static func partialName() -> String { ".Kitty 压缩中 \(UUID().uuidString).mp4" }
 
-  /// 正在压的临时文件记上 / 划掉（几段可以同时压：存成路径的数组）
-  private static func noteCompressing(_ path: String, _ busy: Bool, in defaults: UserDefaults) {
+  /// 正在写的临时文件记上 / 划掉（几段可以同时压：存成路径的数组）：压缩，和暂停过的录制停止时拼成的那个文件
+  /// （ScreenRecorder.joined，issue #48：拼到一半退出的下次启动删掉，各段还在、recover 重新拼）
+  static func noteCompressing(_ path: String, _ busy: Bool, in defaults: UserDefaults) {
     var paths = defaults.stringArray(forKey: Prefs.compressingFiles) ?? []
     paths.removeAll { $0 == path }
     if busy { paths.append(path) }

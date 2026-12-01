@@ -8,6 +8,7 @@
 // 它的搜索框命令和 ⌘ 键（N7）也从这里分发。
 // 折叠着的服务不自动翻译（2026-11-15，有用户问折叠了还耗不耗 token）：开会话时它们是「没翻」的卡（.idle）、不发请求，
 // 点开（expand）才翻当前原文；点开后才翻的卡不当主结果（不写历史、不自动复制），静默替换和截图盖回先用没折叠的服务。
+// 流式的字一帧最多写一次进 cards、几张卡一起写（美化与提速 P5，stage / flushStaged）：完成、出错、重跑、取消都把攒着的扔掉。
 
 import AppKit
 import Carbon.HIToolbox
@@ -50,6 +51,10 @@ import Observation
   }
   /// 划词没取到文字、当输入翻译打开的（体检 A16）：原文框占位换成「没取到选中的文字…」，开始输入就恢复
   private(set) var missedSelection = false
+  /// 这次呼出后用户在原文框里点过、改过字（SourceTextView 的 onUserEdit 置上）：原文框据此才画强调色焦点环（美化 V7，
+  /// TranslatePanelView.showsSourceFocus）。呼出、重翻（start / beginInput / resumeInput）和原文框丢焦点时清零——
+  /// 呼出时带进来的原文、按 ↩ 重翻都不算在改
+  var sourceTouched = false
   /// 历史的「清空历史…」确认框（「⋯」菜单和历史 ⌘K 都开它，确认框挂在浮窗根视图上）
   var confirmsClearHistory = false
   /// 翻译历史盖在结果区上（⌘Y、「⋯」菜单）；开 / 关都让列表复位（搜索词、范围、选中、撤销）。
@@ -95,6 +100,9 @@ import Observation
   private(set) var notice: String?
   /// 提示要引导去授权的那一项；nil 就不显示授权按钮
   private(set) var noticePermission: Permissions.Kind?
+  /// 这次的原文不是单词、启用的服务却都只能查词（有道词典这类）：一张卡都没开，结果区说「启用的服务只能查单词」、
+  /// 带「打开翻译设置」，不当成还没开始翻译（第五轮体检 U8）。setter 不设 private 只为截图自检
+  var onlyDictionaries = false
 
   /// 查单个词时系统词典的释义（不是单个词、查不到、设置关掉时为 nil）；setter 不设 private 只为截图自检
   var dictionary: DictionaryEntry?
@@ -111,6 +119,12 @@ import Observation
   @ObservationIgnored private var tasks: [String: (run: Int, task: Task<Void, Never>)] = [:]
   /// 每次 run 加一：旧任务拿着旧号，写不进同一个服务的新卡（B1，和 Task.isCancelled 两道保险）
   @ObservationIgnored private var runs = 0
+  /// 流式攒着、还没写进 cards 的字（服务 id → 到目前为止的整段）和合帧的记账（stage）
+  @ObservationIgnored private var staged: [String: String] = [:]
+  @ObservationIgnored private var flushScheduled = false
+  @ObservationIgnored private var lastFlush: CFTimeInterval = 0
+  /// 合帧的一帧多长（单测换成长的：全量并行跑时主线程挤，按真时间数不准）
+  @ObservationIgnored var flushFrame: CFTimeInterval = 1.0 / 60
   /// 这次会话已经按哪个服务写过历史 / 自动复制过（U1：第一个翻成功的服务定下来时只做一次）
   @ObservationIgnored private var recordedPrimary: String?
   /// 翻译用的流（单测换成假的；默认就是 TranslateService.translate 的那个 switch）
@@ -171,6 +185,13 @@ import Observation
     }
   }
 
+  /// 有卡正在出字（生成中、已经有字）：浮窗这时跟着行数直接长高、不带动画（TranslatePanelView.animatesResize）
+  var isStreamingText: Bool {
+    cards.contains {
+      if case .running(let text) = $0.state { !text.isEmpty } else { false }
+    }
+  }
+
   /// 主结果：按列表顺序第一个翻成功的服务（写历史、自动复制、收藏、替换原文都认它）。排在它前面的都得已经没成
   /// （出错、截断、中断）才轮到它——前面的还在跑就先等，免得先认了第二个、第一个出来又换（U1）。
   /// 没翻的折叠卡不挡着等，点开后才翻的也不认（不然点开一张卡剪贴板就被换掉）
@@ -192,12 +213,25 @@ import Observation
     return nil
   }
 
-  /// 这次翻译收藏了没有（星标）；读 history.revision 让收藏变化时刷新
+  /// 这次翻译收藏了没有（星标）；读 history.revision 让收藏变化时刷新。
+  /// 记下来的那一份（第五轮体检 P3）：流式时每来一段字浮窗都重算，原来每次都对库查一次「原文 + 目标语言」
+  /// （4 张生成中的卡、32 KB 原文时浮窗更新一遍中位 4.1 ms，记下来以后 3.6 ms，TranslateFavoriteProbeTests）。
+  /// 原文、目标语言、历史的修订号都没变就用它；
+  /// 收藏、取消收藏、定稿写历史、别处删改历史都会让修订号变，下一次读就重查
   var isFavorite: Bool {
-    _ = history.revision
+    let revision = history.revision
     guard let request, let target else { return false }
-    return history.isFavorite(source: request.text, target: target)
+    if let cached = favoriteCache, cached.revision == revision, cached.target == target,
+      cached.text == request.text
+    {
+      return cached.value
+    }
+    let value = history.isFavorite(source: request.text, target: target)
+    favoriteCache = (request.text, target, revision, value)
+    return value
   }
+  @ObservationIgnored private var favoriteCache:
+    (text: String, target: Lang, revision: Int, value: Bool)?
 
   /// ⌘D / 星标：收藏或取消这次翻译（主结果定下来后才能收藏）；返回是否做了。
   /// 关着历史时取消收藏就把这条删掉（收藏时才记进去的，留着就成了「关了历史却有历史」）。
@@ -250,6 +284,7 @@ import Observation
   /// 占位换成「没取到选中的文字，可以直接输入或粘贴」。输入翻译热键不走这里（保留上次的，见 resumeInput）
   func beginInput(missedSelection: Bool = false) {
     cancel()
+    sourceTouched = false
     sourceText = ""
     self.missedSelection = missedSelection
     translatedSource = nil
@@ -264,6 +299,7 @@ import Observation
     abandonedTarget = nil
     notice = nil
     noticePermission = nil
+    onlyDictionaries = false
     showsHistory = false
   }
 
@@ -276,6 +312,7 @@ import Observation
   /// 输入翻译热键 / 菜单再打开浮窗（体检 A14）：保留上次的原文和结果（调用方把原文全选，打字即替换），
   /// 收起提示、关上历史；上次收起时被中断的卡片重新跑——折叠着的不跑、回到「没翻」，点开再翻。收着时换过语言的整个重译
   func resumeInput() {
+    sourceTouched = false
     notice = nil
     noticePermission = nil
     missedSelection = false
@@ -311,10 +348,12 @@ import Observation
   /// 用当前原文开新会话（语言设置变了也调它重译）
   func start() {
     languageChanged = false
+    sourceTouched = false
     cancel()
     showsHistory = false
     notice = nil
     noticePermission = nil
+    onlyDictionaries = false
     missedSelection = false
     translatedSource = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
     let text = Self.preprocess(sourceText)
@@ -338,6 +377,7 @@ import Observation
     cards = services.enabled.filter { lookup || !$0.kind.isDictionary }.map {
       Card(service: $0, state: collapsed.contains($0.id) ? .idle : .waiting)
     }
+    onlyDictionaries = cards.isEmpty && !services.enabled.isEmpty
     runAll(text)
   }
 
@@ -402,9 +442,10 @@ import Observation
     return Lang.detect(trimmed, preferring: [first, second]) != nil
   }
 
-  /// 按浮窗上选的源 / 目标（全局记住的）和检测结果定这次的请求；wordMode：单个词时让大模型按词典格式回答。
+  /// 按浮窗上选的源 / 目标（全局记住的）和检测结果定这次的请求。inPanel：翻译浮窗里的请求——单个词时让大模型按词典格式回答、
+  /// 一句外文时打开了讲解的服务讲解、服务的附加要求接上（issue #35）；静默替换和截图翻译的原位覆盖传 false，只要干净的译文。
   /// 截图翻译的原位覆盖按整图文字定一次方向，各段共用（TranslateSegments）
-  static func plan(for text: String, wordMode: Bool = true) -> (
+  static func plan(for text: String, inPanel: Bool = true) -> (
     request: TranslateRequest, detected: Lang?, fixedSource: Lang?, abandonedTarget: Lang?
   ) {
     let defaults = UserDefaults.standard
@@ -415,11 +456,26 @@ import Observation
     let plan = Lang.resolve(
       source: fixedSource, target: chosenTarget, detected: detected, first: first, second: second)
     let isWord =
-      wordMode && defaults.bool(forKey: Prefs.translateWordMode) && WordLookup.isWord(text)
+      inPanel && defaults.bool(forKey: Prefs.translateWordMode) && WordLookup.isWord(text)
+    let explainable =
+      inPanel && !WordLookup.isWord(text)
+      && SentenceExplain.applies(text, source: plan.from ?? detected, target: plan.to, first: first)
     return (
-      TranslateRequest(text: text, from: plan.from, to: plan.to, isWord: isWord), detected,
-      fixedSource, plan.fellBack ? chosenTarget : nil
+      TranslateRequest(
+        text: text, from: plan.from, to: plan.to, isWord: isWord, inPanel: inPanel,
+        explainable: explainable),
+      detected, fixedSource, plan.fellBack ? chosenTarget : nil
     )
+  }
+
+  /// 这个服务这次是在讲解（结果是讲解不是译文：同单词卡，不自动复制、不给「替换原文」，喇叭只读第一段）
+  func explains(_ service: TranslateService) -> Bool {
+    request.map(service.explains) ?? false
+  }
+
+  /// 主结果是讲解卡（不给「替换原文」）
+  var primaryExplains: Bool {
+    primaryResult.map { explains($0.service) } ?? false
   }
 
   /// 静默替换：不开浮窗、不动当前会话，按列表顺序用启用的服务（没折叠的先试）、等完整结果；记历史（开着的话）。
@@ -430,9 +486,13 @@ import Observation
     guard !text.isEmpty, text.utf8.count <= Self.maxSourceBytes else {
       throw TranslateError(message: String(localized: "原文为空或太长"))
     }
-    let request = Self.plan(for: text, wordMode: false).request
-    var failure: Error = TranslateError.config(String(localized: "没有启用的翻译服务"))
-    for service in orderedServices where !service.kind.isDictionary {
+    let request = Self.plan(for: text, inPanel: false).request
+    let services = orderedServices
+    // 只启用了词典类服务（有道词典）：它们只查单词，替换不了一段话（第五轮体检 U8，原来报「没有启用的翻译服务」）
+    var failure: Error = TranslateError.config(
+      services.isEmpty
+        ? String(localized: "没有启用的翻译服务") : String(localized: "启用的服务只能查单词，翻译句子要再启用一个翻译服务"))
+    for service in services where !service.kind.isDictionary {
       do {
         var latest = ""
         for try await partial in stream(service, request) { latest = partial }
@@ -470,11 +530,59 @@ import Observation
     run(service)
   }
 
+  /// 错误卡上的「换一个免费服务」换成哪一家（产品体检 D2）：只有一家启用、就是出错的这家、错的是限流 / 额度 / 服务出错 /
+  /// 连不上那家这一类时才有（密钥不对、地址没填这种配置类，断网、被中断的不给：换一家也没用）
+  func freeFallback(for card: Card) -> TranslateService.Kind? {
+    guard case .failed(let error) = card.state else { return nil }
+    return Self.freeFallback(
+      failing: card.service, error: error, services: services.services,
+      ownsKey: { $0.secret("subscriptionKey") != nil })
+  }
+
+  /// freeFallback 的纯函数（单测）：候选是微软（没填 Key 走 Edge 接口）、哔哩哔哩 Index——不用密钥、整句能翻的两家，
+  /// 微软在前（成熟的机器翻译；Index 官方标着预览版）。系统翻译要先下载语言、有道词典只查单词，不算。已经在列表里关着的
+  /// 也算（打开它），微软填了自己的 Key 不算免费；挑不出来是 nil（不出这个按钮）。
+  /// ponytail: 不分地区——代码里翻译服务没有按地区的口径，这两家也没实测过哪里连不上（微软是 Edge 浏览器自带翻译用的接口，
+  /// Index 是哔哩哔哩的公网接口）；哪天有一家在某地连不上，在这里按 Locale.current.region 筛
+  static func freeFallback(
+    failing: TranslateService, error: TranslateError, services: [TranslateService],
+    ownsKey: (TranslateService) -> Bool
+  ) -> TranslateService.Kind? {
+    let enabled = services.filter(\.isEnabled)
+    guard enabled.count == 1, enabled[0].id == failing.id, error.kind != .config,
+      error != .offline, error != .interrupted
+    else { return nil }
+    return [TranslateService.Kind.microsoft, .bilibili].first { kind in
+      guard kind != failing.kind else { return false }
+      guard let existing = services.first(where: { $0.id == kind.rawValue }) else { return true }
+      return kind != .microsoft || !ownsKey(existing)
+    }
+  }
+
+  /// 点了「换一个免费服务」：加上这一家（排在列表末尾；已在列表里就原地打开）、当场翻这次的原文（只开它这一张新卡）；
+  /// 出错的那家照旧启用（不替用户关）
+  func useFreeService(_ kind: TranslateService.Kind) {
+    let service: TranslateService
+    if let index = services.services.firstIndex(where: { $0.id == kind.rawValue }) {
+      services.services[index].isEnabled = true
+      service = services.services[index]
+    } else {
+      var added = TranslateService.builtin(kind)
+      added.isEnabled = true
+      services.services.append(added)
+      service = added
+    }
+    guard request != nil, !cards.contains(where: { $0.id == service.id }) else { return }
+    cards.append(Card(service: service, state: .waiting))
+    run(service)
+  }
+
   /// 停掉还在跑的服务，没出完的卡片标成中断（不然卡片一直是「生成中」，隐藏的浮窗里骨架、彗星、光标动画停不下来）
   func cancel() {
     dictionaryTask?.cancel()
     for entry in tasks.values { entry.task.cancel() }
     tasks = [:]
+    staged = [:]
     for index in cards.indices {
       switch cards[index].state {
       case .waiting, .running: cards[index].state = .failed(.interrupted)
@@ -500,7 +608,7 @@ import Observation
         for try await text in stream(service, request) {
           guard current() else { return }
           latest = text
-          update(service.id, .running(text))
+          stage(service.id, text)
         }
         // 取消时流会正常结束而不是抛错：这里不能把半截结果当成完成
         guard current() else { return }
@@ -524,8 +632,54 @@ import Observation
   }
 
   private func update(_ id: String, _ state: CardState) {
+    // 完成 / 出错 / 重跑带着这张卡最新的样子：攒着没写进去的那段作废，别在之后把它改回「生成中」
+    staged[id] = nil
     guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
     cards[index].state = state
+  }
+
+  /// 流式的字先攒着，一帧最多写一次进 cards、几张卡一起写（美化与提速 P5）：每个服务的每段增量都是主线程上单独的一次
+  /// job，段段都改模型的话浮窗整块跟着重算、重排一遍（三张卡一起出字时一秒上百次）。离上次写进去不到一帧就等满一帧，
+  /// 闲着之后的第一段马上写。完成 / 出错 / 重跑经 update 把攒着的那段扔掉（它们带着完整的字），取消时整个清空
+  private func stage(_ id: String, _ text: String) {
+    staged[id] = text
+    guard !flushScheduled else { return }
+    flushScheduled = true
+    let delay = Self.flushDelay(now: CACurrentMediaTime(), last: lastFlush, frame: flushFrame)
+    Task {
+      if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+      flushStaged()
+    }
+  }
+
+  /// 把攒着的字写进还在生成的卡（一次改 cards）；卡已经完成、出错、被取消的不动（B1：不把它改回「生成中」）
+  private func flushStaged() {
+    flushScheduled = false
+    lastFlush = CACurrentMediaTime()
+    guard !staged.isEmpty else { return }
+    var next = cards
+    var changed = false
+    for (id, text) in staged {
+      guard let index = next.firstIndex(where: { $0.id == id }) else { continue }
+      switch next[index].state {
+      case .waiting, .running:
+        if next[index].state != .running(text) {
+          next[index].state = .running(text)
+          changed = true
+        }
+      default: break
+      }
+    }
+    staged = [:]
+    if changed { cards = next }
+  }
+
+  /// 攒着的字还要等多久才写进模型（纯函数，配单测）：离上次写进去满一帧（frame，按 60 Hz：120 Hz 的屏也不必
+  /// 一秒改 120 次模型）就马上写，不满就等到满
+  static func flushDelay(now: CFTimeInterval, last: CFTimeInterval, frame: CFTimeInterval)
+    -> CFTimeInterval
+  {
+    max(0, last + frame - now)
   }
 
   /// 主结果定下来（或换成了另一个服务的）时写历史、自动复制，同一个服务只做一次：后面的服务再出来不各复制一次（U1）。
@@ -548,10 +702,11 @@ import Observation
         source: request.text, target: request.to, result: text, service: service.name,
         limit: defaults.integer(forKey: Prefs.translateHistoryLimit))
     }
-    // 单词模式的结果是一段释义，不自动复制（划个词查一下，剪贴板不该被换掉）
+    // 单词模式的结果是一段释义、讲解卡是一段讲解（issue #35），都不自动复制（划个词查一下，剪贴板不该被换掉）
     // 和 ⌘1–9 一样对勾 + 整卡闪一下：剪贴板被换掉了要看得出来
     if Self.autoCopies(
-      enabled: defaults.bool(forKey: Prefs.translateAutoCopy), isWord: request.isWord,
+      enabled: defaults.bool(forKey: Prefs.translateAutoCopy),
+      isWord: request.isWord || service.explains(request),
       copied: copiedSource, translated: translatedSource)
     {
       copyCard(service.id, announces: false)
@@ -591,6 +746,8 @@ import Observation
   @ObservationIgnored var focusSource: () -> Void = {}
   /// 浮窗是不是 key（主结果出来时播报，U12），由 AppDelegate 接上
   @ObservationIgnored var isPanelKey: () -> Bool = { false }
+  /// 把原文记成一条新便签（原文那一排的「记成便签」，产品体检 C7），由 AppDelegate 接上
+  @ObservationIgnored var recordNote: (String) -> Void = { _ in }
 
   static let fontScales = 0.8...1.6
 
@@ -600,7 +757,8 @@ import Observation
   func handleKeyEquivalent(_ event: NSEvent) -> Bool {
     if showsHistory, historyList.handleKeyEquivalent(event) { return true }
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-    let code = Int(event.keyCode)
+    // 字母、标点按打出来的字认（E2）；数字照旧按键位
+    let code = event.typedKeyCode
     // ⌘+ 在多数键盘上要按 ⇧（⌘⇧=），两种都认
     guard flags == .command || (flags == [.command, .shift] && code == kVK_ANSI_Equal) else {
       return false
@@ -630,16 +788,11 @@ import Observation
     case kVK_ANSI_0:
       defaults.set(1.0, forKey: Prefs.translateFontScale)
     default:
-      guard let digit = Self.digitKeys.firstIndex(of: code) else { return false }
+      guard let digit = HotKey.digitKeys.firstIndex(of: code) else { return false }
       if !(cards.indices.contains(digit) && copyCard(cards[digit].id)) { NSSound.beep() }
     }
     return true
   }
-
-  private static let digitKeys = [
-    kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8,
-    kVK_ANSI_9,
-  ]
 
   /// 历史搜索框的编辑命令（doCommandBy，输入法组字时不会来）：↑↓ 选、↩ 重新翻译这条、⇧Tab 换范围、
   /// → 在搜索词末尾时打开动作菜单（同剪贴板 / 启动器）、Esc 先清搜索词再关历史（回到浮窗）；

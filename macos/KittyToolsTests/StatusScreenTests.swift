@@ -45,12 +45,15 @@ struct StatusScreenTests {
 
   @Test func builtInPresets() throws {
     let presets = StatusPreset.builtIn
-    #expect(presets.map(\.id) == ["clean", "busy", "back"])
-    #expect(presets.map(\.title) == ["清洁屏幕", "请勿触碰", "马上回来"])
-    #expect(presets.map(\.style) == [.blackout, .dim, .sign])
-    #expect(presets.map(\.power) == [.normal, .displayOn, .awake])
-    #expect(presets.map(\.autoEndMinutes) == [5, 0, 0])
-    #expect(presets.map(\.symbol) == ["glowing-star", "raised-hand", "alarm-clock"])
+    #expect(presets.map(\.id) == ["clean", "busy", "back", "keys"])
+    #expect(presets.map(\.title) == ["清洁屏幕", "请勿触碰", "马上回来", "清洁键盘"])
+    #expect(presets.map(\.style) == [.blackout, .dim, .sign, .clear])
+    #expect(presets.map(\.power) == [.normal, .displayOn, .awake, .normal])
+    #expect(presets.map(\.autoEndMinutes) == [5, 0, 0, 5])
+    #expect(
+      presets.map(\.symbol) == ["glowing-star", "raised-hand", "alarm-clock", "glowing-star"])
+    // 清洁键盘（issue #60）：不遮屏、只拦键盘
+    #expect(presets[3].stopsPointer == false && presets[0].stopsPointer)
     #expect(presets[1].detail == "电脑正在跑任务，别动键盘和鼠标" && presets[0].detail == nil)
     // 自带的本身就合规；编成 JSON 再读回来一样
     #expect(StatusPreset.sanitized(presets) == presets)
@@ -61,13 +64,94 @@ struct StatusScreenTests {
   }
 
   /// 自带的三个存的是中文原文（0.9.0 存下来的照样认），显示时翻；标题是自带标题的中文或英文写法都算没改过（拍板 D6）
+  /// 不遮屏（issue #60）：存成透出 + clear、pointer 两个键（旧版本读成透出，整张列表照样解得出）；别的样式编出来和以前一个字节不差
+  @Test func clearStyleCoding() throws {
+    var keys = StatusPreset.builtIn[3]
+    let data = try JSONEncoder().encode(keys)
+    let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object["style"] as? String == "dim")
+    #expect(object["clear"] as? Bool == true && object["pointer"] as? Bool == false)
+    #expect(try JSONDecoder().decode(StatusPreset.self, from: data) == keys)
+    keys.blocksPointer = true
+    #expect(
+      try JSONDecoder().decode(StatusPreset.self, from: JSONEncoder().encode(keys)).stopsPointer)
+    // 旧版本写的（没有 clear 键）：照旧是透出；别的样式不带这两个键
+    let busy =
+      try JSONSerialization.jsonObject(
+        with: JSONEncoder().encode(StatusPreset.builtIn[1])) as? [String: Any]
+    #expect(busy?["clear"] == nil && busy?["pointer"] == nil)
+    // 不是不遮屏时「鼠标和触控板也拦」收拾回默认（内存里的和读回来的一样）
+    var sign = StatusPreset.builtIn[2]
+    sign.blocksPointer = false
+    #expect(StatusPreset.sanitized([sign])[0].blocksPointer)
+    #expect(sign.stopsPointer)
+    // 设置里那一句
+    #expect(StatusPreset.builtIn[3].styleExplanation == StatusPreset.Look.clear.explanation)
+    #expect(keys.styleExplanation != StatusPreset.Look.clear.explanation)
+  }
+
+  /// 「显示时间」（issue #61）：只在不显示时写 time 键，显示的（以前的全部、自带的四个）编出来和以前一个字节不差；
+  /// 只有告示、透出才分，别的样式收拾回默认；同步时新版本原样往返，旧版本认不出（这一类先停）
+  @Test func timeToggleCoding() throws {
+    for preset in StatusPreset.builtIn {
+      let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(preset))
+      #expect((json as? [String: Any])?["time"] == nil && preset.showsTime, "\(preset.id)")
+    }
+    #expect(StatusPreset.builtIn.map(\.showsClock) == [false, true, true, false])
+    var back = StatusPreset.builtIn[2]
+    back.showsTime = false
+    #expect(!back.showsClock)
+    let data = try JSONEncoder().encode(back)
+    let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object["time"] as? Bool == false)
+    #expect(try JSONDecoder().decode(StatusPreset.self, from: data) == back)
+    #expect(StatusPreset.sanitized([back]) == [back])
+    // 透出同样能关；熄屏、不遮屏收拾回显示（内存里的和读回来的一样）
+    var busy = StatusPreset.builtIn[1]
+    busy.showsTime = false
+    #expect(StatusPreset.sanitized([busy])[0].showsTime == false)
+    for index in [0, 3] {
+      var preset = StatusPreset.builtIn[index]
+      preset.showsTime = false
+      #expect(StatusPreset.sanitized([preset])[0] == StatusPreset.builtIn[index])
+    }
+    // 同步：新版本原样往返；0.10.4 及以前那种编解码认不出、这一类先停（不会把这一项抹掉再传回来）
+    let synced = String(decoding: try SyncRecords.encoder.encode(back), as: UTF8.self)
+    #expect(SyncRecords.decodeExact(StatusPreset.self, from: synced) == back)
+    #expect(SyncRecords.decodeExact(OldPreset.self, from: synced) == nil)
+  }
+
+  /// 不遮屏的胶囊：顶部正中、菜单栏（刘海）下面，面板四周留出余量；按住认的只是看得见的那一块；
+  /// 只拦键盘时拦截只收键盘那几类；不冒眼睛，只解自己的表情
+  @Test func clearStyleSession() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let margin = StatusScreen.clearMargin
+    let frame = StatusScreen.clearFrame(screen: screen, visibleTop: 945)
+    #expect(frame.midX == 756 && frame.maxY == 945 - StatusScreen.clearGap + margin)
+    #expect(frame.width == StatusScreen.clearSize.width + margin * 2)
+    #expect(frame.height == StatusScreen.clearSize.height + margin * 2)
+    // 菜单栏自动隐藏（看得见的顶到了屏幕顶）时仍躲开刘海
+    let hidden = StatusScreen.clearFrame(screen: screen, visibleTop: 982, safeTop: 37)
+    #expect(hidden.maxY == 982 - 37 - StatusScreen.clearGap + margin)
+    let collapsed = StatusScreen.clearHit(panel: frame, expanded: false)
+    #expect(collapsed.width == StatusScreen.clearSize.height && collapsed.midX == frame.midX)
+    #expect(collapsed.midY == frame.midY)
+    #expect(
+      StatusScreen.clearHit(panel: frame, expanded: true).width == StatusScreen.clearSize.width)
+    #expect(Set(InputBlock.keyboardTypes).isSubset(of: Set(InputBlock.types)))
+    #expect(!InputBlock.keyboardTypes.contains(CGEventType.leftMouseDown.rawValue))
+    #expect(!StatusScreen.peeks(.clear, animates: true))
+    #expect(StatusScreen.emojiToDecode(StatusPreset.builtIn[3], animates: true) == ["glowing-star"])
+    #expect(StatusScreen.emojiToDecode(StatusPreset.builtIn[3], animates: false).isEmpty)
+  }
+
   @Test func builtInShownInInterfaceLanguage() throws {
     let english = StatusPreset.builtIn.map { StatusPreset.builtInTitle($0.id)?.english }
-    #expect(english == ["Clean Screen", "Do Not Touch", "Be Right Back"])
+    #expect(english == ["Clean Screen", "Do Not Touch", "Be Right Back", "Clean Keyboard"])
     #expect(StatusPreset.builtInTitle("clean")?.chinese == StatusPreset.builtIn[0].title)
     #expect(StatusPreset.builtInDetail("busy")?.chinese == StatusPreset.builtIn[1].detail)
     // 中文界面（单测宿主）照存的显示；启动器的标题带中英两种写法
-    #expect(StatusPreset.builtIn.map(\.displayTitle) == ["清洁屏幕", "请勿触碰", "马上回来"])
+    #expect(StatusPreset.builtIn.map(\.displayTitle) == ["清洁屏幕", "请勿触碰", "马上回来", "清洁键盘"])
     #expect(StatusPreset.builtIn[1].displayDetail == "电脑正在跑任务，别动键盘和鼠标")
     #expect(StatusPreset.builtIn[0].titleResource.english == "Clean Screen")
     // 0.9.0 存下来的列表：中文原文，认得出、算没改过、恢复自带的不重复加
@@ -77,7 +161,8 @@ struct StatusScreenTests {
     #expect(old[0].isPristine && old[0].builtInTitle != nil)
     // 自己加的状态起了和自带一样的名字：不是自带的，不翻
     #expect(!old[1].isPristine && old[1].builtInTitle == nil && old[1].displayTitle == "清洁屏幕")
-    #expect(StatusPreset.restoringBuiltIns(in: old).map(\.id) == ["back", "x", "clean", "busy"])
+    #expect(
+      StatusPreset.restoringBuiltIns(in: old).map(\.id) == ["back", "x", "clean", "busy", "keys"])
     // 英文界面里把标题、说明改成英文写法：还是原样；改了别的字就是用户的
     var busy = StatusPreset.builtIn[1]
     busy.title = "Do Not Touch"
@@ -91,7 +176,9 @@ struct StatusScreenTests {
     #expect(!clean.isPristine && clean.displayTitle == "清洁屏幕")
     // 恢复自带的补回来的还是中文原文
     #expect(
-      StatusPreset.restoringBuiltIns(in: [busy]).map(\.title) == ["Do not touch!", "清洁屏幕", "马上回来"])
+      StatusPreset.restoringBuiltIns(in: [busy]).map(\.title) == [
+        "Do not touch!", "清洁屏幕", "马上回来", "清洁键盘",
+      ])
     // 表情的名字：自带的 28 个都有英文；动画表情包的英文名从编号推，对照表不改
     #expect(StatusEmoji.ids.allSatisfy { StatusEmoji.nameResource($0)?.english.isEmpty == false })
     #expect(StatusEmoji.nameResource("busts")?.english == "Meeting")
@@ -306,6 +393,9 @@ struct StatusScreenTests {
     #expect(
       EmojiPack.remoteURL("dog", tag: "emoji-pack-1")?.absoluteString
         == "https://github.com/YyAdnBug/kitty-tools/releases/download/emoji-pack-1/dog.heics")
+    #expect(
+      EmojiPack.remoteURL("dog", tag: "emoji-pack-1", site: .gitcode)?.absoluteString
+        == "https://gitcode.com/yyandbug/kitty-tools/releases/download/emoji-pack-1/dog.heics")
     // 本机测试服务器：只认 http 的 127.0.0.1 / localhost，别的地址照旧走 release
     #expect(
       EmojiPack.remoteURL("dog", tag: "emoji-pack-1", testServer: "http://127.0.0.1:8765")?
@@ -461,18 +551,25 @@ struct StatusScreenTests {
   /// 列表行的小字：样式 · 电源 · 自动结束，照常、不结束的那一段不写
   @Test func summaries() {
     #expect(
-      StatusPreset.builtIn.map(\.summary) == ["熄屏 · 5 分钟后结束", "透出 · 屏幕常亮", "告示 · 不睡眠"])
+      StatusPreset.builtIn.map(\.summary) == [
+        "熄屏 · 5 分钟后结束", "透出 · 屏幕常亮", "告示 · 不睡眠", "不遮屏 · 5 分钟后结束",
+      ])
     var custom = preset("a")
     #expect(custom.summary == "告示")
     custom.power = .displayOn
     custom.autoEndMinutes = 60
     #expect(custom.summary == "告示 · 屏幕常亮 · 1 小时后结束")
+    // 关了「显示时间」的写一段（issue #61）；熄屏没有这一行，不写
+    custom.showsTime = false
+    #expect(custom.summary == "告示 · 不显示时间 · 屏幕常亮 · 1 小时后结束")
+    custom.style = .blackout
+    #expect(custom.summary == "熄屏 · 屏幕常亮 · 1 小时后结束")
     #expect(
       StatusPreset.autoEndChoices.map(StatusPreset.autoEndTitle) == [
         "不结束", "5 分钟", "15 分钟", "30 分钟", "1 小时",
       ])
     // 设置里的叫法：三种样式各一句话，电源三档
-    #expect(StatusPreset.Look.allCases.map(\.title) == ["熄屏", "告示", "透出"])
+    #expect(StatusPreset.Look.allCases.map(\.title) == ["熄屏", "告示", "透出", "不遮屏"])
     #expect(StatusPreset.Look.allCases.allSatisfy { !$0.explanation.isEmpty })
     #expect(StatusPreset.Power.allCases.map(\.title) == ["照常", "不睡眠", "屏幕常亮"])
   }
@@ -485,7 +582,7 @@ struct StatusScreenTests {
     #expect(fresh.id != StatusPreset.new().id && fresh.id.count <= StatusPreset.maxID)
     #expect(StatusPreset.sanitized([fresh]) == [fresh])
     let added = StatusPreset.adding(fresh, to: StatusPreset.builtIn)
-    #expect(added.map(\.id) == ["clean", "busy", "back", fresh.id])
+    #expect(added.map(\.id) == ["clean", "busy", "back", "keys", fresh.id])
     let full = (0..<StatusPreset.maxCount).map { preset("p\($0)") }
     #expect(StatusPreset.adding(fresh, to: full) == full)
     #expect(StatusPreset.adding(fresh, to: Array(full.dropLast())).count == StatusPreset.maxCount)
@@ -493,7 +590,7 @@ struct StatusScreenTests {
 
   /// 删：按 id；至少留一个（只剩一个时不删）；删不存在的不动
   @Test func removingPresets() {
-    let list = StatusPreset.builtIn
+    let list = Array(StatusPreset.builtIn.prefix(3))
     #expect(StatusPreset.removing("busy", from: list).map(\.id) == ["clean", "back"])
     #expect(StatusPreset.removing("nope", from: list) == list)
     let last = [list[0]]
@@ -506,7 +603,7 @@ struct StatusScreenTests {
 
   /// 排序：上移 / 下移一格，到头了、找不到都不动（拖动排序用的是系统的 move(fromOffsets:toOffset:)）
   @Test func movingPresets() {
-    let list = StatusPreset.builtIn
+    let list = Array(StatusPreset.builtIn.prefix(3))
     #expect(StatusPreset.moving("back", by: -1, in: list).map(\.id) == ["clean", "back", "busy"])
     #expect(StatusPreset.moving("clean", by: 1, in: list).map(\.id) == ["busy", "clean", "back"])
     #expect(StatusPreset.moving("clean", by: -1, in: list) == list)
@@ -519,9 +616,9 @@ struct StatusScreenTests {
     var busy = StatusPreset.builtIn[1]
     busy.title = "别碰"
     let list = [preset("mine"), busy]
-    #expect(StatusPreset.missingBuiltIns(in: list).map(\.id) == ["clean", "back"])
+    #expect(StatusPreset.missingBuiltIns(in: list).map(\.id) == ["clean", "back", "keys"])
     let restored = StatusPreset.restoringBuiltIns(in: list)
-    #expect(restored.map(\.id) == ["mine", "busy", "clean", "back"])
+    #expect(restored.map(\.id) == ["mine", "busy", "clean", "back", "keys"])
     #expect(restored[1].title == "别碰" && restored[2] == StatusPreset.builtIn[0])
     #expect(StatusPreset.missingBuiltIns(in: restored).isEmpty)
     #expect(StatusPreset.restoringBuiltIns(in: restored) == restored)
@@ -547,7 +644,7 @@ struct StatusScreenTests {
     draft.symbol = "rocket"
     updated = StatusPreset.updating(list, with: draft)
     #expect(updated[2].title == "马上回来" && updated[2].symbol == "rocket")
-    #expect(StatusPreset.decode(StatusPreset.encoded(updated)).count == 3)
+    #expect(StatusPreset.decode(StatusPreset.encoded(updated)).count == list.count)
     // 列表里没有这个 id：不动
     #expect(StatusPreset.updating(list, with: preset("nope")) == list)
 
@@ -1052,6 +1149,10 @@ struct StatusScreenTests {
     #expect(StatusScreen.keyIndex(mouse: CGPoint(x: 100, y: 100), screens: [main, side]) == 0)
     #expect(StatusScreen.keyIndex(mouse: CGPoint(x: 2000, y: -100), screens: [main, side]) == 1)
     #expect(StatusScreen.keyIndex(mouse: CGPoint(x: -500, y: 5000), screens: [main, side]) == 0)
+    // 鼠标在屏幕最上一行（y 正好是 frame.maxY）也算那块屏（第五轮体检 H4：共用的 NSScreen.index，frame.contains 不算这一行）
+    #expect(NSScreen.index(containing: CGPoint(x: 100, y: 982), in: [main, side]) == 0)
+    #expect(NSScreen.index(containing: CGPoint(x: 2000, y: 1240), in: [main, side]) == 1)
+    #expect(NSScreen.index(containing: CGPoint(x: 100, y: 0), in: [main, side]) == nil)
     // 电源：照常不拦，不睡眠只防系统闲置睡眠，屏幕常亮连显示器一起防
     #expect(StatusScreen.activityOptions(.normal) == nil)
     #expect(StatusScreen.activityOptions(.awake)?.contains(.idleDisplaySleepDisabled) == false)
@@ -1154,23 +1255,23 @@ struct StatusScreenTests {
     // 前面是「提醒」一节的那一项、后面是「启动台」（2026-11-04 功能管理拍板 M3）
     #expect(
       Array(targets[(first - 1)...(first + 4)]) == [
-        "reminderNew", "statusScreen:clean", "statusScreen:busy", "statusScreen:back", "launchpad",
-        "keepAwake",
+        "reminderNew", "statusScreen:clean", "statusScreen:busy", "statusScreen:back",
+        "statusScreen:keys", "launchpad",
       ])
     let statuses = items.filter(\.isStatusPreset)
-    #expect(statuses.map(\.title) == ["清洁屏幕", "请勿触碰", "马上回来"])
+    #expect(statuses.map(\.title) == ["清洁屏幕", "请勿触碰", "马上回来", "清洁键盘"])
     // 副标题同别的内置动作（右侧类型才写「状态屏」，不重复）
     #expect(statuses.allSatisfy { $0.subtitle == "Kitty Tools" && $0.kind == .action })
     // 图标是状态自己的表情（行里画它的静止画面）；没选的是空，行里用「只有字」的符号垫着。别的结果没有这一项
-    #expect(statuses.map(\.presetEmoji) == ["glowing-star", "raised-hand", ""])
+    #expect(statuses.map(\.presetEmoji) == ["glowing-star", "raised-hand", "", "glowing-star"])
     #expect(statuses.allSatisfy { $0.symbol == "text.alignleft" })
     #expect(items.filter { !$0.isStatusPreset }.allSatisfy { $0.presetEmoji == nil })
     // 全局快捷键默认是先出选状态的面板：哪一条都不带键帽
-    #expect(statuses.map(\.hotKeyAction) == [nil, nil, nil])
+    #expect(statuses.map(\.hotKeyAction) == [nil, nil, nil, nil])
     // 设置里打开「按快捷键直接进入排在最前面的状态」：键进的是排在最前面的那个，只有它选中时显示键帽
     let direct = LauncherItem.actions(.init(statusPresets: presets, statusEntersFirst: true))
       .filter(\.isStatusPreset)
-    #expect(direct.map(\.hotKeyAction) == [.statusScreen, nil, nil])
+    #expect(direct.map(\.hotKeyAction) == [.statusScreen, nil, nil, nil])
     let reordered = LauncherItem.actions(
       .init(statusPresets: [presets[1], presets[0]], statusEntersFirst: true)
     )
@@ -1706,7 +1807,7 @@ struct StatusScreenTests {
     let model = StatusPickerModel()
     var entered: [(id: String, card: CGRect?)] = []
     model.onEnter = { entered.append(($0.id, $1)) }
-    let presets = StatusPreset.builtIn
+    let presets = Array(StatusPreset.builtIn.prefix(3))
     model.prepare(presets, last: "busy", maxHeight: 800)
     #expect(model.selection == 1 && model.shows == 1 && model.presets == presets)
     #expect(model.layout == StatusPicker.layout(count: 3, maxHeight: 800))

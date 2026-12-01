@@ -51,7 +51,7 @@
   岛上认哪一条，改成按 id 比，不拿显示出来的文字比。
 - 访达右键「新建文件」的五个自带模板（第 8b 批）：内部认 ASCII id（txt、md、docx、xlsx、pptx，网址里交的、包里资源 `new-file.<id>`），
   建出来的文件名跟建的那一刻的语言（「文本文件.txt」「Text File.txt」）；0.9.0 的扩展交的中文文件名照认（`NewFile.legacyNames`）。
-- 自带的东西（状态屏的三个状态、提醒的示例）：存着的还是中文，按 id 认出「没改过的自带项」、显示时翻；用户改过的原样显示。
+- 自带的东西（状态屏的四个状态、提醒的示例）：存着的还是中文，按 id 认出「没改过的自带项」、显示时翻；用户改过的原样显示。
 - 存进去就是用户数据的（翻译服务的预设名、启动台的「未命名」、示例便签、起的文件名）：按存的那一刻的语言写。
   导出的文件名、文件夹名（设置导出「Kitty Tools 设置 日期.json」、便签 Markdown 导出「Kitty Tools 便签 日期」）同样跟导出那一刻的
   语言；导入一律按文件内容（标记、编号）认，不看名字（第 7 批）。记进偏好再显示的一句话（自动备份没备成的原因）是写下那一刻的语言，
@@ -137,7 +137,10 @@ LaunchServices 按调用方 App 自己的语言给，界面定成中文时英文
 | 睡眠关蓝牙 | Bluetooth Sleep | 插件 |
 | 平滑滚动 | Smooth Scrolling | 插件 |
 | App 快捷键 / 显示 App 快捷键 | App Shortcuts / Show App Shortcuts | 插件（2026-11-17）；句子里说「当前 App 的快捷键」时照常写 the app’s shortcuts |
+| 打关键词展开片段 / （片段的）关键词 | Expand snippets by keyword / Keyword | 剪贴板的一项（2026-11-22；11-24 起不是插件）；「展开」动词写 expand |
 | 键盘与鼠标（全部插件的分组） | Keyboard and Mouse | 同「记录与提醒」Notes and Reminders |
+| 触控板手势 / 轻点 / 双击 / 长按 / 三指 · 四指 · 五指 / 角落 · 左下角轻点 | Trackpad Gestures / Tap / Double-Tap / Hold / Three · Four · Five Fingers / Corners · Bottom-Left Tap | 插件（2026-11-28，issue #59）；插件名、「双击」用显式 key（启动台那一行「触控板手势」是 Trackpad gesture、鼠标的「双击」是 Double-click）；系统的「轻点来点按」照系统设置写 “Tap to click” |
+| 边缘滑动 / 每步距离 / 触感 / 细调 · 轻柔 / 层次 / 强劲 · 左边 / 右边 / 上边 / 下边 | Edge Swipes / Step Distance / Haptics / Fine Steps · Gentle / Layered / Strong · Left / Right / Top / Bottom | 触控板手势插件（2026-11-30，issue #59 E1）；句子里写 edge swipes |
 | 刘海岛 / 打开刘海岛 | Notch / Open Notch | 不用 Dynamic Island |
 | 提示 / 活动（刘海岛上） | Notices / Activities | |
 | 主界面 | Home | |

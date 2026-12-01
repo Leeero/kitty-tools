@@ -84,9 +84,11 @@ struct SettingsArchiveTests {
     for key in [
       Prefs.lastSeenVersion, Prefs.settingsPage, Prefs.screenshotLastRegion,
       Prefs.folderAccessRequested, Prefs.screenRecordingInProgress, Prefs.updateNotifiedVersion,
+      Prefs.screenRecordingParts, Prefs.audioRecordingParts,
       Prefs.screenshotSaveDirectory, Prefs.statusScreenLastPreset,
       Prefs.launcherWebSearchEngines, HotKeyAction.clipboard.prefsKey, "translateServices",
       Prefs.onboardingScreen, Prefs.accessibilityRequested, Prefs.screenRecordingRequested,
+      Prefs.updateSite,
     ] {
       #expect(kinds[key] == nil)
     }
@@ -520,7 +522,7 @@ struct SettingsArchiveTests {
     #expect(1_000_000.multipliedReportingOverflow(by: 1_048_576).overflow == false)
   }
 
-  /// 不认识的键、类型或范围不对的值都丢掉（导入时这些键回到默认）；译文字号夹进滑块的范围；
+  /// 不认识的键、类型或范围不对的值都丢掉（导入时这些键回到默认）；译文字号、截图圆角夹进滑块的范围；
   /// 截图的存储文件夹不收（别人给的文件不能改截图存到哪）
   @Test func dropsInvalidPreferences() throws {
     let archive = try archive(
@@ -531,7 +533,8 @@ struct SettingsArchiveTests {
           "clipboardHistoryRetentionDays": -1, "translateHistoryLimit": 1000, "translateFontScale": 9,
           "clipboardExcludedBundleIDs": ["a.b", "c.d"], "autoCopy": 1, "lastSeenVersion": "0.0.1",
           "NSWindow Frame Settings": "0 0 1 1", "ocrJoinLines": null, "translateWordMode": {"a": 1},
-          "screenshotSaveDirectory": "/Users/Shared", "launcherRomanInput": true
+          "screenshotSaveDirectory": "/Users/Shared", "launcherRomanInput": true,
+          "screenshotCornerRadius": 99
         }
         """))
     #expect(
@@ -540,6 +543,7 @@ struct SettingsArchiveTests {
         Prefs.translateFontScale: .double(TranslateCoordinator.fontScales.upperBound),
         Prefs.clipboardExcludedBundleIDs: .strings(["a.b", "c.d"]),
         Prefs.launcherRomanInput: .bool(true),
+        Prefs.screenshotCornerRadius: .double(Prefs.screenshotCornerRadii.upperBound),
       ])
 
     let (target, name) = try suite()
@@ -722,6 +726,21 @@ struct SettingsArchiveTests {
           + #""clipboardExcludedBundleIDs": [\#(more)]"#) == [])
     // 不带「设置」这一类的文件不提醒
     #expect(try archive(json: file(#""hotkeys": {}"#)).privacyLosses(comparedTo: target) == [])
+    // 抢先体验从关变开（产品体检 P1 评审）：说「会打开抢先体验」；本机已经开着、文件里关着的不说
+    target.set(false, forKey: Prefs.updateEarlyAccess)
+    let early = try losses(
+      #""clipboardBlockSensitive": false, "translateClipboardMonitor": true, "#
+        + #""clipboardExcludedBundleIDs": [\#(more)], "updateEarlyAccess": true"#)
+    #expect(early == ["会打开抢先体验"])
+    #expect(
+      try losses(
+        #""clipboardBlockSensitive": false, "translateClipboardMonitor": true, "#
+          + #""clipboardExcludedBundleIDs": [\#(more)], "updateEarlyAccess": false"#) == [])
+    target.set(true, forKey: Prefs.updateEarlyAccess)
+    #expect(
+      try losses(
+        #""clipboardBlockSensitive": false, "translateClipboardMonitor": true, "#
+          + #""clipboardExcludedBundleIDs": [\#(more)], "updateEarlyAccess": true"#) == [])
   }
 
   /// 导入「设置」会添加的插件（插件页改版 F1）：文件里添加着、本机没添加的；文件里没写的按默认值算

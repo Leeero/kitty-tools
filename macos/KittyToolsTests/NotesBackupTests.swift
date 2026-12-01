@@ -451,6 +451,26 @@ struct NotesBackupTests {
       ])
   }
 
+  /// 用备份时备份里有一张图读不出来：只缺那一张，别的照样补回来（原来碰到它就停，排在后面的都没补）
+  @Test func restoreSkipsAnUnreadableImage() async throws {
+    defer { try? manager.removeItem(at: directory) }
+    try await seed()
+    for name in ["b", "c", "d"] { try put("notes-images/\(name).png", "图 \(name)") }
+    #expect(await run(10, 2) == .made(backup(10, 2)))
+    for name in ["b", "c", "d"] {
+      try manager.removeItem(at: images.appending(path: "\(name).png"))
+    }
+    let locked = backup(10, 2).appending(path: "images/b.png")
+    try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+    defer { try? manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
+    try damage()
+
+    let (result, _) = recover(.restore)
+
+    #expect(try result.get().notes.count == 3)
+    #expect(Set(snapshot(of: images).keys) == ["a.png", "c.png", "d.png"])
+  }
+
   /// 用备份时图片目录整个不见了：照备份里的建回来
   @Test func restoreRebuildsALostImagesFolder() async throws {
     defer { try? manager.removeItem(at: directory) }
@@ -674,7 +694,7 @@ struct NotesBackupTests {
       for: problem, directory: directory, now: at(10, 6, 9), calendar: calendar)
     #expect(
       wording.text.contains(
-        "选了重新开始，便签的文字之后还能导回来：到 设置 › 通用 点「从备份恢复」，选 10月2日（4 天前）那份，"
+        "选了重新开始，便签的文字之后还能导回来：到 设置 › 通用 › 备份与导出导入 点「从备份恢复」，选 10月2日（4 天前）那份，"
           + "只勾「便签」（3 条；图片和「最近删除」里的不在里面）。"))
     // 这一段在「挪开的文件在哪」和「原因」之间
     let parts = wording.text.components(separatedBy: "\n\n")

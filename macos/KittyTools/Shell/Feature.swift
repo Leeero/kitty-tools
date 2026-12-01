@@ -3,7 +3,9 @@
 // 关掉 = 入口全藏（快捷键不注册、菜单栏 / 启动器 / 快捷键页 / 速查表 / 引导「按一下试试」里都没有它（引导第一屏照列、不勾：那一屏就是挑功能的，M6），别的功能里指向它的按钮也藏）、后台活停掉；
 // 数据层照常（库照开、每日备份、保留天数和「最近删除」到期照删），设置和快捷键原样留着，打开立即回来、不用重启。
 // 新装默认只开剪贴板、启动器、截图、翻译（2026-11-04 功能管理拍板 M4，对标 PowerToys 新装默认关小众工具），其余用的人自己打开；
-// 从旧版升级上来的照旧（M5：不然一升级就少了六样）。做法是新装第一次启动把开关明写进偏好（seedNewInstall），默认值本身不变。
+// 2026-11-27 产品体检 A5 把录制也并进来（和截图同一项屏幕录制授权，关着时截图工具栏没有录屏钮、按 R 没反应，像是不能录屏）：
+// 新装五个功能全开、插件一个都不添加。从旧版升级上来的照旧（M5：不然一升级就少了六样；新装时被写成关的录制也不动）。
+// 做法是新装第一次启动把开关明写进偏好（seedNewInstall），默认值本身不变。
 // 起停在 AppDelegate.applyFeatures。代码不拆插件：没执行过的代码页本来就不进内存，省的是运行时的东西（热键、定时器、监听、
 // 常驻窗口、缓存）不建、不起、不注册。以后加的全局动作、菜单项、启动器内置动作、跨功能的按钮都要归到一个 Feature（mac-native §1）。
 // 插件（2026-11-12 拍板「全部按推荐」，PLAN §10「插件」）：以后新的大模块做成插件——同样编进 App、同样一个开关（「添加」=
@@ -23,9 +25,10 @@ nonisolated enum Feature: String, CaseIterable {
   // 启动台、程序坞预览一组）。rawValue 是偏好键，不能改
   case clipboard, launcher, translate, screenshot, record, notes, reminders, statusScreen
   case launchpad, dockPreview, finderMenu
-  // 2026-11-13 起便签之后这几个都是插件（isPlugin），保持唤醒、睡眠关蓝牙、平滑滚动（2026-11-17）、刘海岛新加在最后（刘海岛那一节
-  // 一直排在菜单栏、快捷键页最后）
-  case keepAwake, bluetoothSnooze, smoothScroll, appShortcuts, island
+  // 2026-11-13 起便签之后这几个都是插件（isPlugin），保持唤醒、睡眠关蓝牙、平滑滚动（2026-11-17）、触控板手势（2026-11-28）新加在
+  // 刘海岛前面（刘海岛那一节一直排在菜单栏、快捷键页最后）
+  case keepAwake, bluetoothSnooze, smoothScroll, appShortcuts, keyRemapping, trackpadGestures,
+    island
 
   /// 同名的设置页（名字、符号、家族色从它取）
   @MainActor var page: SettingsPage { SettingsPage(rawValue: rawValue) ?? .general }
@@ -54,6 +57,8 @@ nonisolated enum Feature: String, CaseIterable {
     case .bluetoothSnooze: "合上盖子睡着时关掉蓝牙，醒来再打开：放进包里不会被蓝牙键鼠弄醒"
     case .smoothScroll: "鼠标滚轮像触控板那样滑着滚，鼠标单独反向，按 App 停用"
     case .appShortcuts: "单独按住 ⌘（能换成 ⌥ ⌃ ⇧）一会儿，列出当前 App 菜单里的全部快捷键"
+    case .keyRemapping: "为指定键盘设置系统级键位映射，支持 🌐 Globe / Fn"
+    case .trackpadGestures: "三到五根手指轻点、双击、长按，单指点四个角，打开 Kitty 的功能和启动器命令"
     case .island: "点刘海叫出快捷动作，录屏计时、提醒倒数、正在播放挂在刘海两边、点开是卡片"
     }
   }
@@ -61,7 +66,7 @@ nonisolated enum Feature: String, CaseIterable {
   /// 插件（2026-11-12 起新的大模块；2026-11-13 起除了核心五个都是）
   static let plugins: Set<Feature> = [
     .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .finderMenu, .keepAwake,
-    .bluetoothSnooze, .smoothScroll, .appShortcuts, .island,
+    .bluetoothSnooze, .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures, .island,
   ]
   var isPlugin: Bool { Self.plugins.contains(self) }
 
@@ -92,6 +97,12 @@ nonisolated enum Feature: String, CaseIterable {
         "快捷键", "快捷键列表", "app 快捷键", "按住", "cheatsheet", "shortcuts", "app shortcuts",
         "keyboard shortcuts", "hold command",
       ]
+    case .keyRemapping: ["键位映射", "改键", "key remapping", "remap", "globe", "fn", "F24"]
+    case .trackpadGestures:
+      [
+        "触控板手势", "手势", "多指", "轻点", "角落", "trackpad", "gesture", "gestures",
+        "trackpad gestures", "multi-finger", "corner", "corners",
+      ]
     case .island: ["刘海岛", "刘海", "灵动岛", "island", "notch", "dynamic island"]
     default: []
     }
@@ -99,21 +110,24 @@ nonisolated enum Feature: String, CaseIterable {
 
   /// 没存过时开不开。程序坞预览默认关（拍板 A3：改的是系统程序坞的行为、还要屏幕录制授权，由用户自己打开）；
   /// 访达右键也默认关（2026-11-08 拍板 D2：改的是访达的菜单，还要去系统设置里打开扩展，默认开着也不生效）。
-  /// 全 App 只有这一套：新装只开四个不是靠改它，是第一次启动时把开关明写进偏好（seedNewInstall）——导出、同步里「没有这一项
+  /// 全 App 只有这一套：新装插件都不添加不是靠改它，是第一次启动时把开关明写进偏好（seedNewInstall）——导出、同步里「没有这一项
   /// = 默认值」，各台默认值不一样的话，导入老电脑的文件、加入同步时没动过的开关会被悄悄换成这台的默认
   /// 新做的插件默认不添加（拍板 A1：新装、升级都不添加）。2026-11-13 从功能转过来的插件照旧用原来的默认值（P2：导出文件、
   /// 同步里「没有这一项 = 默认值」，改了的话 0.8.x 的文件、电脑会把没拨过的便签悄悄关掉）；刘海岛也算开着——0.7.0 起就有
   /// 点刘海，升级上来照旧能用。新装照样一个插件都没添加：seedNewInstall 把核心以外的都明写成关
   var defaultOn: Bool {
-    ![.dockPreview, .finderMenu, .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts]
-      .contains(self)
+    ![
+      .dockPreview, .finderMenu, .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts,
+      .keyRemapping, .trackpadGestures,
+    ]
+    .contains(self)
   }
 
-  /// 新装默认开着的四个（功能管理拍板 M4）
-  static let core: Set<Feature> = [.clipboard, .launcher, .translate, .screenshot]
+  /// 新装默认开着的：五个功能全开（功能管理拍板 M4 是前四个，产品体检 A5 并进录制），插件一个都不添加
+  static let core = Set(allCases).subtracting(plugins)
 
-  /// 启动时最先做（在 Prefs.registerDefaults 之前，持久域之外还没有别的值）：新装把每个功能的开关明写进偏好，core 那四个开、
-  /// 别的关（M5）。新装 = 还没看过任何一版（Prefs.lastSeenVersion 空）、引导也没开过（Prefs.onboardingScreen 空：0.7.1 起
+  /// 启动时最先做（在 Prefs.registerDefaults 之前，持久域之外还没有别的值）：新装把每个功能的开关明写进偏好，core 开、
+  /// 插件关（M5）。新装 = 还没看过任何一版（Prefs.lastSeenVersion 空）、引导也没开过（Prefs.onboardingScreen 空：0.7.1 起
   /// 引导走完才记看过哪一版，装了 0.7.1 没关引导就用了几天的人升级上来不能算新装；本版第一次启动时它还没写，这一步在开引导之前）。
   /// 只补没存过的；升级上来的不碰（没动过的照旧按 defaultOn）
   /// 只看持久域（同 Prefs.migrate：按套件名开的 UserDefaults 也会读到宿主 App 自己的域）

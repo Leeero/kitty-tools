@@ -1,40 +1,54 @@
-// 设置 › 通用：功能（各功能一个开关，最上面一组，2026-10-21；关掉的功能入口全藏、后台不干活，Shell/Feature.swift。2026-11-07 用户嫌
-// 占了整页，收成一行「功能 ›」写开着几个、关着哪几个，开关推进 FeaturesPage；页头画在自己的 NavigationStack 里，推进时一起换掉）、
-// 语言（跟随系统 / 简体中文 / English，重新打开后生效；Shell/InterfaceLanguage.swift，2026-11-15 多语言第 0 批）、
-// 外观（跟随系统 / 浅色 / 深色三张缩略图）与强调色（跟随系统 + 系统设置那一排 8 色，都是改了立刻生效）、
-// 动效：呼出面板时挤压弹开（剪贴板 / 启动器 / 翻译浮窗共用，2026-09-29 从启动器页挪来；2026-10-03 用户定转正：去掉「实验」、
-// 单独成组，默认仍关）、
-// 菜单栏图标（显示 / 隐藏、单色 / 彩色，StatusItem 看着偏好立刻跟着变，第 9 批 M1 M2）、登录时打开、
-// 权限状态（辅助功能、屏幕录制、麦克风（录屏第 4 批）、15.4 起的剪贴板访问，同一种 PermissionRow；从未授权变已授权时
-// 符号替换 + 弹一下）、几台 Mac 之间的同步（SyncSection，Settings/SyncSection.swift，2026-10-23）、全部设置的导出与导入
-// （TransferSection，Settings/SettingsTransfer.swift）、数据目录（在访达中显示，2026-10-29 照 Windows 加）。
+// 设置 › 通用（2026-11-18 设置改版 S2：外面只留常用的，成组的推进子页，零散的收进「高级…」）。外面四组：
+// ① 功能 ›（各功能的开关，FeaturesPage；Shell/Feature.swift）、插件 ›（侧栏的「插件」那一页）、菜单栏 ›（菜单栏图标和主界面怎么排，
+// MenuBarPage；2026-11-28 issue #60，菜单栏图标的两项从「高级…」挪过去）；
+// ② 语言（跟随系统 / 简体中文 / English，重新打开后生效；Shell/InterfaceLanguage.swift）、外观（三张缩略图）、强调色、登录时自动打开；
+// 「提示」：屏幕顶上冒出来的提示停多久、全屏时藏起来、截图录屏时不显示（产品体检 D4，2026-11-27 从刘海岛页的「高级…」挪来：
+// 提示是全 App 的，不随刘海岛插件，偏好键照旧是 island… 那三个）；
+// ③ 权限 ›（辅助功能、屏幕录制、麦克风、15.4 起的剪贴板访问，同一种 PermissionRow；缺授权时这一组挪到最上面、行尾橙字）、
+// 同步 ›（SyncSection 原样搬进子页，行尾写上次同步）、备份与导出导入 ›（TransferSection 原样搬进子页）。
+// 「高级…」：呼出面板时挤压弹开、程序坞图标（只在 26 上）、数据目录。
+// 页头画在自己的 NavigationStack 里，推进子页时一起换掉。
 
 import AVFoundation
 import ServiceManagement
 import SwiftUI
 
 struct GeneralTab: View {
-  /// 导出 / 导入要用到的翻译服务列表和导入后的收尾（AppDelegate 给）；不给就没有「导出与导入」那一组
+  /// 导出 / 导入要用到的翻译服务列表和导入后的收尾（AppDelegate 给）；不给就没有「备份与导出导入 ›」那一行
   var transfer: SettingsTransfer?
-  /// 同步（便签这次用不了时给 nil，「同步」一节不显示）
+  /// 同步（便签这次用不了时给 nil，「同步 ›」那一行不显示）
   var sync: NoteSyncer?
+  /// 截图自检直接画「高级…」表单（sheet 画不进屏外截图）
+  var drawsAdvanced = false
+  /// 脚本库（菜单栏子页「添加命令…」要列脚本；不给就只列内置的）
+  var scripts: ScriptLibrary? = nil
   @AppStorage(Prefs.appearance) private var appearance = AppAppearance.system
-  @AppStorage(Prefs.statusItemVisible) private var statusItemVisible = true
+  /// 「备份与导出导入 ›」行尾：每天自动备份开没开、这台 Mac 上那份没备成的原因（不注册默认值，初值 true 同 SettingsBackup.isEnabled）
+  @AppStorage(Prefs.settingsBackupEnabled) private var backsUp = true
+  @AppStorage(Prefs.settingsBackupProblem) private var backupProblem: String?
+  /// 最近一份自动备份是什么时候写的（出现、设置窗重新当 key 时重读）
+  @State private var latestBackup: Date?
   @AppStorage(Prefs.dockIconOnTahoe) private var dockIconOnTahoe = true
-  @AppStorage(Prefs.statusItemStyle) private var statusItemStyle = StatusItem.IconStyle.template
+  /// 「菜单栏 ›」行尾：主界面藏了几格
+  @AppStorage(Prefs.homeHidden) private var homeHidden = ""
   @AppStorage(Prefs.panelSqueezeEntrance) private var squeezeEntrance = false
+  // 「提示」那一组
+  @AppStorage(Prefs.islandNoticeLength) private var noticeLength = Island.DwellLength.standard
+    .rawValue
+  @AppStorage(Prefs.islandHidesInFullScreen) private var hidesInFullScreen = false
+  @AppStorage(Prefs.islandHidesFromCapture) private var hidesFromCapture = false
+  /// 悬停预览：「高级…」里「挤压弹开」那一组顶上的舞台（设置改版 S10）
+  @State private var previewFocus = PreviewFocus()
   /// 界面语言（InterfaceLanguage：本 App 自己偏好域里的 AppleLanguages，不注册默认值，@AppStorage 读不到「没存过」）
   @State private var language = InterfaceLanguage.stored
   @State private var languageNeedsRelaunch = InterfaceLanguage.needsRelaunch
-  @State private var trusted = Permissions.isAccessibilityTrusted
-  @State private var screenRecording = Permissions.isScreenRecordingAllowed
-  @State private var microphone = Permissions.microphoneStatus
-  @State private var loginStatus = SMAppService.mainApp.status
+  /// 初值用上一次读到的：@State 的初值每建一次这个视图都会算一遍，读一次是一次跨进程调用（约 35 ms），出现时 recheck 再读
+  @State private var loginStatus = LaunchAtLogin.status
   @State private var loginError: String?
-  /// NSPasteboard.AccessBehavior 的 rawValue（这个类型 macOS 15.4 才有），窗口变成 key 时刷新
-  @State private var pasteboardBehavior = Self.currentPasteboardBehavior
   /// 此刻开着的功能（「功能」那一行的小字）：偏好变了跟着重算
   @State private var enabled = Feature.enabled
+  /// 缺几项授权（「权限 ›」那一行）：页面出现、设置窗重新当 key 时重查（跨进程问系统，别放进初始值）
+  @State private var missing = 0
   /// 新功能标记读它（截图自检单独画这一页时没有）
   @Environment(SettingsNavigation.self) private var navigation: SettingsNavigation?
 
@@ -54,21 +68,47 @@ struct GeneralTab: View {
     }
     .navigationTitle(SettingsPage.general.title)
     .navigationDestination(for: String.self) { route in
-      if route == FeaturesPage.route { FeaturesPage() }
+      if route == FeaturesPage.route {
+        FeaturesPage()
+      } else {
+        switch SettingsSubpage(route: route) {
+        case .generalPermissions?: GeneralPermissionsPage()
+        case .generalSync?:
+          if let sync {
+            GeneralSyncPage(syncer: sync)
+          } else {
+            // 便签这次用不了（同步也跟着用不了）时搜到「同步」：给一页说明，别推进一页空白
+            SubpageForm(subpage: .generalSync, status: "关") {
+              Section { Text("这次运行里便签用不了，同步也用不了") }
+            }
+          }
+        case .generalBackup?: transfer.map { GeneralBackupPage(transfer: $0) }
+        case .generalMenuBar?: MenuBarPage(library: scripts)
+        default: EmptyView()
+        }
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
       let now = Feature.enabled
-      if now != enabled { enabled = now }
+      if now != enabled {
+        enabled = now
+        recheck()
+      }
     }
+    .advancedSheet(.general, inline: drawsAdvanced) { advanced }
   }
 
   /// 显式 key：翻译页也有一组「语言」（英文是复数）。新功能标记（WhatsNew，0.10.0）按它认这一行
   static let languageLabel = LocalizedStringResource("general.language", defaultValue: "语言")
+  /// 「提示」那一组的标题（显式 key：「提示」单独一个词意思太多）
+  static let noticesLabel = LocalizedStringResource(
+    "general.notices", defaultValue: "提示", comment: "设置 › 通用 里一组的标题：屏幕顶上冒出来的那些提示")
 
   /// 语言（拍板 D2）：跟随系统 / 简体中文 / English，写本 App 自己的 AppleLanguages，重新打开后生效
   private var languageRow: some View {
     LabeledContent {
       HStack(spacing: 10) {
+        InfoButton("也可以在 系统设置 › 通用 › 语言与地区 › 应用程序 里选。", about: Self.languageLabel)
         if languageNeedsRelaunch {
           Button("现在重新打开") {
             // 起不了「等退出后重新打开」的那个 sh 就不退：用户自己退出再打开也一样
@@ -85,10 +125,7 @@ struct GeneralTab: View {
       }
     } label: {
       NewTitle(Self.languageLabel, page: .general, fresh: navigation?.fresh ?? [])
-      Text(
-        languageNeedsRelaunch
-          ? "重新打开 Kitty Tools 后换成新的语言"
-          : "也可以在 系统设置 › 通用 › 语言与地区 › 应用程序 里选")
+      if languageNeedsRelaunch { Text("重新打开 Kitty Tools 后换成新的语言") }
     }
     .onChange(of: language) {
       // 拨过这一行，「新」就算看过了（光点进这一页不算；WhatsNew）
@@ -98,8 +135,10 @@ struct GeneralTab: View {
     }
   }
 
+  /// 外面四组：功能和插件；语言、外观、强调色、登录时打开；提示；权限、同步、备份三行推进行（缺授权时这一组挪到最上面）
   private var form: some View {
     Form {
+      if missing > 0 { Section { subpageRows } }
       Section {
         SettingsPushRow(
           title: "功能",
@@ -110,75 +149,52 @@ struct GeneralTab: View {
         ) {
           navigation?.path = [FeaturesPage.route]
         }
-        // 插件页改版 D1：插件挪进侧栏的「全部插件」，这里一行带过去
+        .settingsAnchor(.generalFeatures)
+        // 插件页改版 D1：插件挪进侧栏的「插件」那一页（原名「全部插件」），这里一行带过去
         SettingsPushRow(
           title: "插件",
-          detail: enabled.contains(where: \.isPlugin)
-            ? "添加了 \(enabled.filter(\.isPlugin).count) 个" : "还没添加；便签、提醒、刘海岛这些都在里面",
+          detail: pluginsDetail,
           isNew: navigation.map { WhatsNew.marks(section: "插件", of: .general, in: $0.fresh) }
             ?? false
         ) {
           navigation?.page = .plugins
         }
+        .settingsAnchor(.generalPlugins)
+        SettingsPushRow(
+          title: SettingsSubpage.generalMenuBar.title, isNew: isNew(.generalMenuBar),
+          value: MenuBarPage.value(hidden: homeHidden)
+        ) {
+          navigation?.path = [SettingsSubpage.generalMenuBar.route]
+        }
       }
       Section {
         languageRow
+          .settingsAnchor(.generalLanguage)
         LabeledContent("外观") { AppearancePicker(selection: $appearance) }
           .onChange(of: appearance) { AppAppearance.apply() }
-        LabeledContent {
-          AccentPicker()
-        } label: {
-          Text("强调色")
-          Text(
-            Accent.shared.choice == .system
-              ? "系统强调色选「多色」时使用品牌粉" : "菜单高亮和焦点环由系统绘制，仍使用系统强调色")
-        }
-      }
-      Section("动效") {
-        Toggle(isOn: $squeezeEntrance) {
-          Text("呼出面板时挤压弹开")
-          Text("剪贴板、启动器和翻译浮窗从窄一点、矮一点弹开到原尺寸；减弱动态效果时不弹")
-        }
-      }
-      Section("菜单栏") {
-        Toggle(isOn: $statusItemVisible) {
-          Text("在菜单栏显示图标")
-          Text("隐藏后，再打开一次 Kitty Tools（在启动器或访达里）会打开主界面；快捷键照常能用")
-        }
-        // 分段左边是菜单栏上现在那张图（1:1 实时预览）：分段控件只显示文字，塞不进图。
-        // LabeledContent 的标签不随 .disabled 变淡，图标隐藏时自己淡成 .tertiary（同系统禁用文字）
+          .settingsAnchor(.generalAppearance)
         LabeledContent {
           HStack(spacing: 10) {
-            if let image = statusItemStyle.image {
-              Image(nsImage: image)
-                .opacity(statusItemVisible ? 1 : Style.disabledOpacity)
-                .accessibilityHidden(true)
+            if Accent.shared.choice != .system {
+              InfoButton("菜单高亮和焦点环由系统绘制，仍使用系统强调色。", about: "强调色")
             }
-            Picker("图标样式", selection: $statusItemStyle) {
-              ForEach(StatusItem.IconStyle.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
+            AccentPicker()
           }
         } label: {
-          Text("图标样式").foregroundStyle(statusItemVisible ? .primary : .tertiary)
-        }
-        .disabled(!statusItemVisible)
-        // 只在 macOS 26 上有（PR #1）：别的系统没有关掉设置后面板接不到键盘的问题
-        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26 {
-          Toggle(isOn: $dockIconOnTahoe) {
-            Text("在程序坞显示图标")
-            Text("这一版系统上，收起程序坞图标会让之后弹出的面板接不到键盘（启动台、启动器不能直接打字），所以默认一直留着。关掉后，设置窗口关上时图标跟着收起")
+          Text("强调色")
+          if Accent.shared.choice == .system {
+            Text("系统强调色选「多色」时使用品牌粉")
+          } else {
+            Text("菜单高亮和焦点环仍跟系统")
           }
         }
-      }
-      Section {
+        .settingsAnchor(.generalAccent)
         Toggle(isOn: launchAtLogin) {
           Text("登录时自动打开")
           if let loginError { Text(loginError).foregroundStyle(.red) }
         }
         .disabled(!LaunchAtLogin.isInstalled)
+        .settingsAnchor(.generalLogin)
         if LaunchAtLogin.isInstalled, loginStatus == .requiresApproval {
           LabeledContent {
             Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }
@@ -189,17 +205,237 @@ struct GeneralTab: View {
               .foregroundStyle(.secondary)
           }
         }
-      } header: {
-        Text("启动")
       } footer: {
         // 开关置灰的原因放页脚：写成开关的副标题会跟着一起变淡
         if !LaunchAtLogin.isInstalled {
           SectionFootnote("正在从磁盘映像或临时位置运行。请先把 App 拖进「应用程序」文件夹，再开启这一项。")
         }
       }
-      Section("权限") {
-        PermissionRow.accessibility(granted: trusted)
-        PermissionRow.screenRecording(granted: screenRecording)
+      notices
+      if missing == 0 { Section { subpageRows } }
+      Section {
+      } footer: {
+        AdvancedButton(page: .general)
+      }
+    }
+    .formStyle(.grouped)
+    .settingsScrollTarget()
+    .onAppear(perform: recheck)
+    .onSettingsBecameKey(perform: recheck)
+  }
+
+  /// 「提示」：停多久、全屏时藏起来、截图录屏时藏起来（D4）。说明照原来的 ⓘ，标题说清了的不写副标题（L1）；行名不提「刘海岛」
+  /// （没添加刘海岛插件的人看不懂，评审）
+  private var notices: some View {
+    Section {
+      SettingRow(title: "提示停多久", info: "带按钮的、出错的跟着变长变短，进行中的不算。") {
+        Picker("提示停多久", selection: $noticeLength) {
+          Text("短").tag(Island.DwellLength.short.rawValue)
+          Text("标准").tag(Island.DwellLength.standard.rawValue)
+          Text("长").tag(Island.DwellLength.long.rawValue)
+        }
+      }
+      .settingsAnchor(.generalNoticeLength)
+      SettingRow(title: "全屏时藏起来", info: "看视频、玩游戏时提示不出现；到点的提醒照常出现。") {
+        Toggle("全屏时藏起来", isOn: $hidesInFullScreen)
+          .toggleStyle(.switch)
+      }
+      .settingsAnchor(.generalHidesInFullScreen)
+      Toggle("截图、录屏时藏起来", isOn: $hidesFromCapture)
+        .settingsAnchor(.generalHidesFromCapture)
+    } header: {
+      Text(Self.noticesLabel)
+    }
+  }
+
+  /// 权限、同步、备份与导出导入三行推进行（设置改版 S2）：行尾写现在的状态
+  @ViewBuilder private var subpageRows: some View {
+    SettingsPushRow(
+      title: SettingsSubpage.generalPermissions.title,
+      isNew: isNew(.generalPermissions),
+      value: Self.permissionsValue(missing: missing), valueIsProblem: missing > 0
+    ) {
+      navigation?.path = [SettingsSubpage.generalPermissions.route]
+    }
+    if let sync {
+      let value = Self.syncValue(status: sync.status, lastSync: sync.lastSync)
+      SettingsPushRow(
+        title: SettingsSubpage.generalSync.title,
+        isNew: isNew(.generalSync)
+          || navigation.map { WhatsNew.marks(section: "同步", of: .general, in: $0.fresh) } ?? false,
+        value: value.text, valueIsProblem: value.isProblem
+      ) {
+        navigation?.path = [SettingsSubpage.generalSync.route]
+      }
+    }
+    if transfer != nil {
+      let value = Self.backupValue(
+        isOn: backsUp, failed: backupProblem != nil, latest: latestBackup)
+      SettingsPushRow(
+        title: SettingsSubpage.generalBackup.title, isNew: isNew(.generalBackup),
+        value: value.text, valueIsProblem: value.isProblem
+      ) {
+        navigation?.path = [SettingsSubpage.generalBackup.route]
+      }
+    }
+  }
+
+  /// 「插件」那一行的小字（先算成不可选的：可选参数里直接写三元式，抽字时第二个分支会漏掉）
+  private var pluginsDetail: LocalizedStringResource {
+    enabled.contains(where: \.isPlugin)
+      ? "添加了 \(enabled.filter(\.isPlugin).count) 个" : "还没添加；便签、提醒、刘海岛这些都在里面"
+  }
+
+  private func isNew(_ subpage: SettingsSubpage) -> Bool {
+    navigation.map { SettingsItem.subpageIsNew(subpage, fresh: $0.fresh) } ?? false
+  }
+
+  /// 「高级…」表单：动效、程序坞的图标、数据目录（菜单栏图标挪进了「菜单栏 ›」）
+  @ViewBuilder private var advanced: some View {
+    Section {
+      PreviewStage(still: .squeeze)
+      SettingRow(
+        title: "呼出面板时挤压弹开",
+        info: "剪贴板、启动器和翻译浮窗都这样；减弱动态效果时不弹。"
+      ) {
+        Toggle("呼出面板时挤压弹开", isOn: $squeezeEntrance)
+          .toggleStyle(.switch)
+      }
+      .previews(.squeeze)
+      .settingsAnchor(.generalSqueeze)
+    }
+    .environment(previewFocus)
+    // 只在 macOS 26 上有（PR #1）：别的系统没有关掉设置后面板接不到键盘的问题
+    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26 {
+      Section {
+        SettingRow(
+          title: "在程序坞显示图标", subtitle: "关掉后面板可能接不到键盘",
+          info: "这一版系统上，收起程序坞图标会让之后弹出的面板接不到键盘（启动台、启动器不能直接打字），所以默认一直留着。关掉后，设置窗口关上时图标跟着收起。"
+        ) {
+          Toggle("在程序坞显示图标", isOn: $dockIconOnTahoe)
+            .toggleStyle(.switch)
+        }
+        .settingsAnchor(.generalDockIcon)
+      }
+    }
+    Section {
+      // 设置在系统的偏好设置里、日志在系统日志里，都不在这个目录：说明里不提（2026-10-29 照 Windows 的「数据目录」加）
+      LabeledContent {
+        Button("在访达中显示") { NSWorkspace.shared.open(AppDelegate.supportDirectory) }
+          .accessibilityLabel("在访达中显示数据目录")
+      } label: {
+        Text("数据目录")
+        Text("数据库、图片和每日备份都在这里")
+      }
+      .settingsAnchor(.generalDataFolder)
+    }
+  }
+
+  private func recheck() {
+    loginStatus = LaunchAtLogin.readStatus()
+    let now = Self.missingPermissions()
+    if now != missing { missing = now }
+    latestBackup = Self.latestBackup(transfer)
+  }
+
+  /// 数据目录 backups/ 里最近一份（本机的，列一次目录）
+  static func latestBackup(_ transfer: SettingsTransfer?) -> Date? {
+    transfer?.backupFolder.flatMap { SettingsBackup.list(in: $0).first }.map(SettingsBackup.written)
+  }
+
+  private var launchAtLogin: Binding<Bool> {
+    Binding {
+      loginStatus == .enabled || loginStatus == .requiresApproval
+    } set: { isOn in
+      do {
+        try LaunchAtLogin.set(isOn)
+        loginError = nil
+      } catch {
+        loginError = String(localized: "设置失败：\(error.localizedDescription)")
+      }
+      loginStatus = LaunchAtLogin.readStatus()
+    }
+  }
+
+  /// 缺几项授权：开着的功能用得着、却没给的辅助功能和屏幕录制（同欢迎引导的口径），加上剪贴板开着、剪贴板访问被拒绝或
+  /// 要问；麦克风用到时才问，不算（不然新装的人一直挂着「缺 1 项」）
+  static func missingPermissions(
+    needs: [Permissions.Kind], granted: (Permissions.Kind) -> Bool, clipboardBlocked: Bool
+  ) -> Int {
+    needs.filter { !granted($0) }.count + (clipboardBlocked ? 1 : 0)
+  }
+
+  static func missingPermissions() -> Int {
+    let features = Feature.enabled
+    var blocked = false
+    if #available(macOS 15.4, *), features.contains(.clipboard) {
+      let behavior = NSPasteboard.general.accessBehavior
+      blocked = behavior == .ask || behavior == .alwaysDeny
+    }
+    // 只数权限页里有的两项：访达扩展、蓝牙这些在插件自己的页里
+    let needs = OnboardingView.permissions(for: features).filter {
+      $0 == .accessibility || $0 == .screenRecording
+    }
+    return missingPermissions(
+      needs: needs, granted: { $0.isGranted ?? true }, clipboardBlocked: blocked)
+  }
+
+  /// 「权限 ›」行尾
+  static func permissionsValue(missing: Int) -> LocalizedStringResource {
+    missing == 0 ? "都已允许" : "缺 \(missing) 项"
+  }
+
+  /// 「同步 ›」行尾：关 / 正在同步… / 上次同步的时刻（相对说法）/ 停了 / 等你确认（后两种橙字）。
+  /// 一律写 return：switch 当表达式用时，里面的字面量抽字时会漏掉
+  static func syncValue(
+    status: NoteSyncer.Status, lastSync: Date?
+  ) -> (text: LocalizedStringResource, isProblem: Bool) {
+    switch status {
+    case .off: return ("关", false)
+    case .syncing: return ("正在同步…", false)
+    case .stopped: return ("停了", true)
+    case .waiting: return ("等你确认", true)
+    case .idle:
+      guard let lastSync else { return ("开着", false) }
+      return (
+        "\(lastSync.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))", false
+      )
+    }
+  }
+
+  /// 「备份与导出导入 ›」行尾：自动备份开着时是最近一份的时刻（「今天 09:12」）；关着；这台 Mac 上那份没备成时橙字
+  static func backupValue(isOn: Bool, failed: Bool, latest: Date?) -> (
+    text: LocalizedStringResource, isProblem: Bool
+  ) {
+    // 别写成三元式：元组里三元式的第二个分支抽字时会漏掉
+    if !isOn { return ("自动备份关着", false) }
+    if failed { return ("没备成", true) }
+    guard let latest else { return ("还没有备份", false) }
+    return ("\(SettingsBackup.when(latest))", false)
+  }
+}
+
+/// 设置 › 通用 › 权限：辅助功能、屏幕录制、麦克风、剪贴板访问（15.4 起），同一种 PermissionRow；设置窗重新当 key 时刷新
+private struct GeneralPermissionsPage: View {
+  // 授权状态出现时、设置窗重新当 key 时现查（别放进初始值：通用页每重画一次这一页就重建一次）
+  @State private var trusted = false
+  @State private var screenRecording = false
+  @State private var microphone = AVAuthorizationStatus.notDetermined
+  /// NSPasteboard.AccessBehavior 的 rawValue（这个类型 macOS 15.4 才有），窗口变成 key 时刷新
+  @State private var pasteboardBehavior = Self.currentPasteboardBehavior
+  /// 页头那一句（缺几项）：出现时、设置窗重新当 key 时重查（跨进程问系统，别放进初始值：每次重建视图都会算一遍）
+  @State private var missing = 0
+
+  var body: some View {
+    SubpageForm(
+      subpage: .generalPermissions, status: GeneralTab.permissionsValue(missing: missing),
+      statusIsProblem: missing > 0
+    ) {
+      Section {
+        PermissionRow.accessibility(granted: trusted, short: true)
+          .settingsAnchor(.generalAccessibility)
+        PermissionRow.screenRecording(granted: screenRecording, short: true)
+          .settingsAnchor(.generalScreenRecording)
         // 没问过时请求（系统弹框，回来就刷新）；拒绝过 / 受限的系统不再弹框，打开系统设置的麦克风页
         PermissionRow(
           title: "麦克风", detail: "录屏、录音时录下你的声音", symbol: "mic.fill",
@@ -213,43 +449,33 @@ struct GeneralTab: View {
             microphone = Permissions.microphoneStatus
           }
         }
+        .settingsAnchor(.generalMicrophone)
         if #available(macOS 15.4, *) { pasteboardAccess }
-      }
-      if let sync { SyncSection(syncer: sync) }
-      if let transfer { TransferSection(transfer: transfer) }
-      Section("数据") {
-        // 设置在系统的偏好设置里、日志在系统日志里，都不在这个目录：说明里不提（2026-10-29 照 Windows 的「数据目录」加）
-        LabeledContent {
-          Button("在访达中显示") { NSWorkspace.shared.open(AppDelegate.supportDirectory) }
-            .accessibilityLabel("在访达中显示数据目录")
-        } label: {
-          Text("数据目录")
-          Text("剪贴板、便签和翻译历史的数据库、图片和每日备份都在这里")
+      } footer: {
+        // 系统不会再弹框了、这里还是没授权：系统设置里那一项可能是旧的（显示开着却不算数）、或者第一次的框被别的软件拦了、
+        // 列表里根本没有（issue #54 同一类）。说怎么从那一页重新加一遍
+        if (!trusted && Self.asked(Prefs.accessibilityRequested))
+          || (!screenRecording && Self.asked(Prefs.screenRecordingRequested))
+        {
+          SectionFootnote(
+            "系统设置里显示已经打开、这里却还是没授权，或者那一页的列表里没有 Kitty Tools：在那一页选中 Kitty Tools 点「−」删掉，再点「+」把它加回来、打开。屏幕录制改完要重新打开本 App。"
+          )
         }
       }
     }
-    .formStyle(.grouped)
-    .onSettingsBecameKey {
-      trusted = Permissions.isAccessibilityTrusted
-      screenRecording = Permissions.isScreenRecordingAllowed
-      microphone = Permissions.microphoneStatus
-      loginStatus = SMAppService.mainApp.status
-      pasteboardBehavior = Self.currentPasteboardBehavior
-    }
+    .onAppear(perform: refresh)
+    .onSettingsBecameKey(perform: refresh)
   }
 
-  private var launchAtLogin: Binding<Bool> {
-    Binding {
-      loginStatus == .enabled || loginStatus == .requiresApproval
-    } set: { isOn in
-      do {
-        try LaunchAtLogin.set(isOn)
-        loginError = nil
-      } catch {
-        loginError = String(localized: "设置失败：\(error.localizedDescription)")
-      }
-      loginStatus = SMAppService.mainApp.status
-    }
+  /// 「去授权」点过（系统的框弹过一次，不会再弹）
+  private static func asked(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
+
+  private func refresh() {
+    trusted = Permissions.isAccessibilityTrusted
+    screenRecording = Permissions.isScreenRecordingAllowed
+    microphone = Permissions.microphoneStatus
+    pasteboardBehavior = Self.currentPasteboardBehavior
+    missing = GeneralTab.missingPermissions()
   }
 
   /// macOS 15.4 起的剪贴板隐私，和上面两行同一种权限行：「默认」（本 App 还不在系统设置的列表里）和「始终允许」
@@ -258,21 +484,56 @@ struct GeneralTab: View {
   private var pasteboardAccess: some View {
     let behavior = pasteboardBehavior.flatMap(NSPasteboard.AccessBehavior.init(rawValue:))
     return PermissionRow(
-      title: "剪贴板访问",
-      detail: behavior == .alwaysDeny
-        ? "已被拒绝，剪贴板历史不会再记录新内容；到「从其他 App 粘贴」里改成始终允许"
-        : "后台记录剪贴板历史；系统询问时到「从其他 App 粘贴」里改成始终允许",
+      title: "剪贴板访问", detail: Self.pasteboardDetail(denied: behavior == .alwaysDeny),
       symbol: HotKeyAction.clipboard.symbol, color: Style.Family.clipboard,
-      granted: behavior != .ask && behavior != .alwaysDeny, button: "打开设置"
+      granted: behavior != .ask && behavior != .alwaysDeny, button: "打开设置",
+      info: "到 系统设置 › \(Permissions.privacyPane) › 从其他 App 粘贴 里改成「始终允许」。"
     ) {
       // ponytail: 打开隐私那一栏的总页；「从其他 App 粘贴」的专用锚点真机查到再换
       NSWorkspace.shared.open(
         URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy")!)
     }
+    .settingsAnchor(.generalClipboardAccess)
+  }
+
+  /// 剪贴板访问那一行的一句（别写成三元式：抽字会漏）
+  private static func pasteboardDetail(denied: Bool) -> LocalizedStringResource {
+    if denied { return "已被拒绝，剪贴板历史不再记新的" }
+    return "后台记录剪贴板历史要它"
   }
 
   private static var currentPasteboardBehavior: Int? {
     if #available(macOS 15.4, *) { NSPasteboard.general.accessBehavior.rawValue } else { nil }
+  }
+}
+
+/// 设置 › 通用 › 同步：原来通用页上的那一节原样搬进来（SyncSection）
+private struct GeneralSyncPage: View {
+  let syncer: NoteSyncer
+
+  var body: some View {
+    let value = GeneralTab.syncValue(status: syncer.status, lastSync: syncer.lastSync)
+    SubpageForm(subpage: .generalSync, status: value.text, statusIsProblem: value.isProblem) {
+      SyncSection(syncer: syncer)
+    }
+  }
+}
+
+/// 设置 › 通用 › 备份与导出导入：原来通用页上的「导出与导入」一节原样搬进来（TransferSection：导出、导入、每天自动备份、
+/// 从备份恢复、另存一份到）
+private struct GeneralBackupPage: View {
+  let transfer: SettingsTransfer
+  @AppStorage(Prefs.settingsBackupEnabled) private var backsUp = true
+  @AppStorage(Prefs.settingsBackupProblem) private var backupProblem: String?
+  @State private var latest: Date?
+
+  var body: some View {
+    let value = GeneralTab.backupValue(isOn: backsUp, failed: backupProblem != nil, latest: latest)
+    SubpageForm(subpage: .generalBackup, status: value.text, statusIsProblem: value.isProblem) {
+      TransferSection(transfer: transfer)
+    }
+    .onAppear { latest = GeneralTab.latestBackup(transfer) }
+    .onSettingsBecameKey { latest = GeneralTab.latestBackup(transfer) }
   }
 }
 
@@ -286,6 +547,8 @@ struct PermissionRow: View {
   let granted: Bool
   /// 未授权时的按钮文字
   var button: LocalizedStringResource = "去授权"
+  /// 行尾 ⓘ（设置改版 S5；引导里不用）
+  var info: LocalizedStringResource? = nil
   let grant: () -> Void
 
   var body: some View {
@@ -297,8 +560,11 @@ struct PermissionRow: View {
         Text(plain: detail).font(.subheadline).foregroundStyle(.secondary)
       }
       Spacer(minLength: 8)
+      if let info { InfoButton(info, about: title) }
       PermissionStatus(granted: granted, button: button, grant: grant)
     }
+    // 整行合成一个元素时 ⓘ 点不开：全文挂在整行的提示上，读屏不点也听得到
+    .accessibilityHint(info.map { String(localized: $0) } ?? "")
     .accessibilityElement(children: .combine)
   }
 }
@@ -306,18 +572,27 @@ struct PermissionRow: View {
 extension PermissionRow {
   /// 辅助功能、屏幕录制这两行：通用 › 权限和欢迎引导的「授权」一屏共用，用途只写这一处。
   /// 「去授权」只弹一个窗（U10）：没请求过弹系统授权框，请求过了才打开系统设置
-  static func accessibility(granted: Bool) -> PermissionRow {
-    PermissionRow(
-      title: "辅助功能",
-      detail: "粘贴回原 App、划词翻译、截图识别窗口里的元素、长截图自动滚动、录屏显示按键、状态屏拦住键鼠、程序坞预览、平滑滚动",
-      symbol: "hand.raised.fill", color: Style.Family.command, granted: granted
+  /// short：设置 › 通用 › 权限 里的写法（一句 + 行尾 ⓘ 里的完整清单，设置改版 S5）；引导里照旧写全
+  static func accessibility(granted: Bool, short: Bool = false) -> PermissionRow {
+    let full: LocalizedStringResource =
+      "粘贴回原 App、划词翻译、截图识别窗口里的元素、长截图自动滚动、录屏显示按键、状态屏拦住键鼠、程序坞预览、平滑滚动"
+    return PermissionRow(
+      title: "辅助功能", detail: short ? "粘贴回原 App、划词翻译这些要它" : full,
+      symbol: "hand.raised.fill", color: Style.Family.command, granted: granted,
+      info: short
+        ? "粘贴回原 App、划词翻译、截图识别窗口里的元素、长截图自动滚动、录屏显示按键、状态屏拦住键鼠、程序坞预览、平滑滚动都要它。"
+        : nil
     ) { Permissions.grant(.accessibility) }
   }
 
-  static func screenRecording(granted: Bool) -> PermissionRow {
-    PermissionRow(
-      title: "屏幕录制", detail: "截图、截图翻译、识字、录屏、录系统声音、程序坞预览的缩略图；授权后可能要重新打开本 App 才生效",
-      symbol: HotKeyAction.screenRecord.symbol, color: Style.Family.screenshot, granted: granted
+  static func screenRecording(granted: Bool, short: Bool = false) -> PermissionRow {
+    let full: LocalizedStringResource = "截图、截图翻译、识字、录屏、录系统声音、程序坞预览的缩略图；授权后可能要重新打开本 App 才生效"
+    return PermissionRow(
+      title: "屏幕录制", detail: short ? "截图、录屏、识字要它" : full,
+      symbol: HotKeyAction.screenRecord.symbol, color: Style.Family.screenshot, granted: granted,
+      info: short
+        ? "截图、截图翻译、识字、录屏、录系统声音、程序坞预览的缩略图都要它；授权后可能要重新打开本 App 才生效。"
+        : nil
     ) { Permissions.grant(.screenRecording) }
   }
 }
@@ -389,7 +664,7 @@ private struct AppearancePicker: View {
 
 /// 一张外观缩略图：桌面渐变 + 一扇从左上角露出来的小窗口（标题栏、两条内容、一个强调色小点）；
 /// 跟随系统 = 浅色、深色沿斜线各取一半。颜色是示意用的定值，不跟当前外观走（强调色点按缩略图自己的深浅取）
-private struct AppearanceThumbnail: View {
+struct AppearanceThumbnail: View {
   let appearance: AppAppearance
   static let size = CGSize(width: 58, height: 38)
 
@@ -416,14 +691,17 @@ private struct AppearanceThumbnail: View {
     .overlay(shape.hairlineBorder())
   }
 
+  /// 缩略图的桌面壁纸（设置里悬停预览的小桌面也用它）
+  static func wallpaper(dark: Bool) -> [Color] {
+    dark
+      ? [Color(red: 0.11, green: 0.16, blue: 0.29), Color(red: 0.20, green: 0.15, blue: 0.31)]
+      : [Color(red: 0.62, green: 0.74, blue: 0.92), Color(red: 0.84, green: 0.80, blue: 0.94)]
+  }
+
   private static func desktop(dark: Bool) -> some View {
     let window = RoundedRectangle(cornerRadius: Style.Radius.mini, style: .continuous)
     let bar = Color(white: dark ? 1 : 0, opacity: dark ? 0.22 : 0.13)
-    let wallpaper: [Color] =
-      dark
-      ? [Color(red: 0.11, green: 0.16, blue: 0.29), Color(red: 0.20, green: 0.15, blue: 0.31)]
-      : [Color(red: 0.62, green: 0.74, blue: 0.92), Color(red: 0.84, green: 0.80, blue: 0.94)]
-    return LinearGradient(colors: wallpaper, startPoint: .top, endPoint: .bottom)
+    return LinearGradient(colors: wallpaper(dark: dark), startPoint: .top, endPoint: .bottom)
       .overlay(alignment: .topLeading) {
         VStack(alignment: .leading, spacing: 4) {
           Color(white: dark ? 0.24 : 0.91).frame(height: 7)  // 标题栏
@@ -591,7 +869,16 @@ enum LaunchAtLogin {
   }
 
   /// 还没注册过登录项（要用户批准的、已经开着的都不算）
-  static var isNotRegistered: Bool { SMAppService.mainApp.status == .notRegistered }
+  static var isNotRegistered: Bool { readStatus() == .notRegistered }
+
+  /// 上一次读到的状态（通用页的初值；2026-11-23 美化与提速 P6：sample 里每次换到通用页现读两遍，一遍约 35 ms）
+  private(set) static var status = SMAppService.mainApp.status
+
+  /// 现读一遍（跨进程）并记下
+  static func readStatus() -> SMAppService.Status {
+    status = SMAppService.mainApp.status
+    return status
+  }
 
   static func set(_ enabled: Bool) throws {
     if enabled {

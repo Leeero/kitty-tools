@@ -8,6 +8,8 @@
 //   或停了「显示 App 快捷键」的不弹；
 //   别家不激活的面板拿着键盘时不弹（MenuShortcuts 先问键盘在谁身上）。
 // - 什么时候读：单独按住 0.3 秒起在主线程外读（MenuShortcuts.read，整次 1 秒封顶），到点时一般已经读完；每次现读、不缓存（拍板 F1）。
+//   按住的那一刻起另挂一个全局监听（按键、点按、滚轮、指针挪远，watchBreaks）：一有动静就作废这一次、取消在读的菜单
+//   （第五轮体检 P1：按着 ⌘ 按 ⌘C、挪鼠标时前台 App 不用再白答一遍整个菜单）。
 // - 面板（TransientPanel 里的 OverlayPanel，用时建、收起两秒后放掉）出来时不拿键盘：按着 ⌘ 再按别的键 = 那个快捷键照常给
 //   App，面板收起；松开 ⌘、切了 App / 桌面、点了外面也收。
 // - 点一行 = 执行它（先收起面板，再对那个菜单项 AXPress，MenuShortcuts.press；拍板 D3）。点一下面板别处（多半是搜索框）=
@@ -64,6 +66,8 @@ final class AppShortcuts {
     }
     panel.keyEquivalentHandler = { [unowned self] event in keyEquivalent(event) }
     model.onPerform = { [unowned self] item in perform(item) }
+    // 点开「移动与调整大小」后长高：顶边不动、往下伸（同启动器随结果条数）
+    model.onResize = { [weak panel] size in panel?.setContentHeight(size.height, animated: true) }
     return panel
   }
   /// 这一次弹的是哪个 App 的（执行时按它的 pid 找菜单）
@@ -73,6 +77,8 @@ final class AppShortcuts {
   private var pending: Task<Void, Never>?
   private var reading: Task<MenuReading, Never>?
   private var flagsMonitors: [Any] = []
+  /// 按住期间看着按键、点按、滚轮、指针挪远（P1）：有动静就作废、取消读菜单；松开、作废、弹出来时摘掉
+  private var breakMonitor: Any?
   /// 面板开着、不拿键盘时看着按键：按了就收（这一下照常到前台 App）
   private var keyMonitor: Any?
   /// 面板开着时看着点在它上面的鼠标：按着 ⌘ 点的，系统不一定让它当 key，这里自己 makeKey（→ 留住）
@@ -116,10 +122,9 @@ final class AppShortcuts {
           self.stay()
         }
       },
-      DistributedNotificationCenter.default().addObserver(
-        forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main
-      ) { [weak self] _ in
-        // 系统改授权列表时发（不带是谁）；等一下再读，立刻读可能还是旧的
+      // 系统改授权列表时发（不带是谁）：要立即送达，闭包版的在本 App 不在前台时被系统攒着（授权了也不生效）
+      DistributedObserver(Notification.Name("com.apple.accessibility.api")) { [weak self] in
+        // 等一下再读，立刻读可能还是旧的
         Task { @MainActor [weak self] in
           try? await Task.sleep(for: .milliseconds(500))
           guard let self, isRunning else { return }
@@ -163,6 +168,12 @@ final class AppShortcuts {
 
   private func flagsChanged(_ event: NSEvent) {
     let key = Self.currentHoldKey
+    let held = event.modifierFlags.intersection([.command, .option, .control, .shift, .function])
+    // 弹出来、还没留住，那个键还按着：又按住的修饰键只用来挑亮哪几行（拍板 F2），面板不收；松开那个键照常交给状态机收起
+    if let panel = panel.panel, panel.isVisible, !model.isStaying, held.contains(key.flag) {
+      model.heldModifiers = Self.symbols(held.subtracting(key.flag))
+      return
+    }
     switch hold.handle(flags: event.modifierFlags, at: event.timestamp, key: key) {
     case .began(let since): began(since: since, key: key)
     case .ended:
@@ -172,11 +183,49 @@ final class AppShortcuts {
     }
   }
 
+  /// 修饰键 → 和快捷键同一种写法的符号（纯函数）
+  static func symbols(_ flags: NSEvent.ModifierFlags) -> Set<String> {
+    let names: [(NSEvent.ModifierFlags, String)] = [
+      (.function, "🌐"), (.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘"),
+    ]
+    return Set(names.filter { flags.contains($0.0) }.map(\.1))
+  }
+
   private func cancelPending() {
     pending?.cancel()
     pending = nil
     reading?.cancel()
     reading = nil
+    unwatchBreaks()
+  }
+
+  /// 按住的那一刻起看着：按了键、鼠标键、滚轮，或者指针挪出 maxDrift，就当场作废这一次——读菜单的任务一起取消（它在对方
+  /// App 的主线程上应答，别白读）。原来只在 0.3 秒、到点、读完这几个时刻查一次 quiet，中间按的 ⌘C、挪的鼠标都要等松开才停。
+  /// 只看、不吞（全局监听，要辅助功能授权——没有的话本来也弹不了）
+  private func watchBreaks(from mouse: NSPoint) {
+    unwatchBreaks()
+    breakMonitor = NSEvent.addGlobalMonitorForEvents(
+      matching: [
+        .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .mouseMoved,
+      ]
+    ) { [weak self] event in
+      MainActor.assumeIsolated {
+        if event.type == .mouseMoved, !Self.drifted(from: mouse, to: NSEvent.mouseLocation) {
+          return
+        }
+        self?.cancelPending()
+      }
+    }
+  }
+
+  private func unwatchBreaks() {
+    if let breakMonitor { NSEvent.removeMonitor(breakMonitor) }
+    breakMonitor = nil
+  }
+
+  /// 指针挪出这么远算动了（纯函数）
+  static func drifted(from start: NSPoint, to now: NSPoint) -> Bool {
+    hypot(now.x - start.x, now.y - start.y) > maxDrift
   }
 
   /// 开始单独按住那个键：0.3 秒起读菜单，到点再确认一遍、弹出来
@@ -190,6 +239,7 @@ final class AppShortcuts {
     let delay = Self.delay(defaults.object(forKey: Prefs.appShortcutsDelay))
     let hold = Hold(
       since: since, key: key, app: app, spaces: spaceChanges, mouse: NSEvent.mouseLocation)
+    watchBreaks(from: hold.mouse)
     pending = Task { [weak self] in
       try? await Task.sleep(for: Self.readAfter)
       guard let self else { return }
@@ -206,6 +256,7 @@ final class AppShortcuts {
         return cancelPending()
       }
       self.reading = nil
+      unwatchBreaks()
       show(result, app: app)
     }
   }
@@ -229,7 +280,7 @@ final class AppShortcuts {
       && HotKeyCenter.quiet(
         since: hold.since, now: ProcessInfo.processInfo.systemUptime, types: Self.breaking)
       && NSEvent.pressedMouseButtons == 0
-      && hypot(mouse.x - hold.mouse.x, mouse.y - hold.mouse.y) <= Self.maxDrift
+      && !Self.drifted(from: hold.mouse, to: mouse)
       && NSWorkspace.shared.frontmostApplication?.processIdentifier == hold.app.processIdentifier
       && spaceChanges == hold.spaces && NSApp.keyWindow == nil
       && HotKeyBlock.rule(for: hold.app.bundleIdentifier, in: HotKeyBlock.stored)?.blocks(
@@ -239,8 +290,7 @@ final class AppShortcuts {
 
   /// 弹出来。staying：直接留住（快捷键打开的）；按着 ⌘ 弹的不拿键盘
   private func show(_ reading: MenuReading, app: NSRunningApplication, staying: Bool = false) {
-    let mouse = NSEvent.mouseLocation
-    let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+    let screen = NSScreen.underMouse
     model.load(
       reading, name: app.localizedName ?? "", icon: app.icon,
       available: screen?.visibleFrame.size ?? NSSize(width: 1440, height: 900))
@@ -284,6 +334,7 @@ final class AppShortcuts {
   private func stay() {
     guard let panel = panel.panel, panel.isVisible, !model.isStaying else { return }
     model.isStaying = true
+    model.heldModifiers = []
     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     keyMonitor = nil
     if !(panel.firstResponder is NSText), let field = panel.initialFirstResponder {
@@ -295,11 +346,19 @@ final class AppShortcuts {
   private func perform(_ item: MenuShortcut) {
     guard let app = shownApp else { return }
     panel.panel?.hide()
+    Self.press(item, in: app) { [weak self] in self?.announce?($0) }
+  }
+
+  /// 按菜单里的一项（面板里点一行、启动器里菜单项的 ↩，第五轮体检 N3）：菜单变了按不了、这一刻用不了就说一声
+  static func press(
+    _ item: MenuShortcut, in app: NSRunningApplication,
+    announce: (LocalizedStringResource) -> Void
+  ) {
     let name = app.localizedName ?? String(localized: "这个 App")
     switch MenuShortcuts.press(item, pid: app.processIdentifier) {
     case .pressed: break
-    case .changed: announce?("没能执行「\(item.title)」：\(name)的菜单变了")
-    case .refused: announce?("「\(item.title)」现在用不了")
+    case .changed: announce("没能执行「\(item.title)」：\(name)的菜单变了")
+    case .refused: announce("「\(item.title)」现在用不了")
     }
   }
 
@@ -308,14 +367,13 @@ final class AppShortcuts {
   private func keyEquivalent(_ event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift, .function])
     guard flags.contains(.command) else { return false }
-    if Self.editsText(keyCode: event.keyCode, flags: flags, key: event.charactersIgnoringModifiers)
-    {
+    if Self.editsText(keyCode: event.keyCode, flags: flags, key: event.shortcutCharacters) {
       return false
     }
     let candidates = AppShortcutsModel.candidates(
       keyCode: event.keyCode, flags: event.modifierFlags,
       characters: event.charactersIgnoringModifiers)
-    if let item = candidates.lazy.compactMap(model.item(forKeys:)).first {
+    if let item = candidates.firstNonNil(model.item(forKeys:)) {
       perform(item)
     } else {
       panel.panel?.dismiss()
@@ -327,12 +385,14 @@ final class AppShortcuts {
   /// ⌘⌫ ⌘⌦、⌘（加不加 ⇧）方向键，和收起面板的 ⌘W。不然在访达里打着字按 ⌘⌫ 清空，会把选中的文件移进废纸篓
   static func editsText(keyCode: UInt16, flags: NSEvent.ModifierFlags, key: String?) -> Bool {
     let flags = flags.intersection([.command, .control, .option, .shift])
-    let letter = key?.lowercased() ?? ""
+    // 按打出来的字认（E2，同各面板）
+    let letter = HotKey.keyCode(Int(keyCode), typing: key)
     let movement = [
       kVK_Delete, kVK_ForwardDelete, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
     ].contains(Int(keyCode))
-    return (flags == .command && ["a", "c", "v", "x", "z", "w"].contains(letter))
-      || (flags == [.command, .shift] && letter == "z")
+    let editing = [kVK_ANSI_A, kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Z, kVK_ANSI_W]
+    return (flags == .command && editing.contains(letter))
+      || (flags == [.command, .shift] && letter == kVK_ANSI_Z)
       || ((flags == .command || flags == [.command, .shift]) && movement)
   }
 

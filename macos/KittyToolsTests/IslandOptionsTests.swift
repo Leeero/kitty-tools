@@ -17,6 +17,18 @@ import Testing
     #expect(Island.DwellLength(rawValue: "long") == .long)
   }
 
+  /// 一条提示停多久（产品体检 D4）：出错 6 秒（原来不带按钮 3）、带说明的警告 4（原来 2）；别的照旧
+  @Test func errorsAndExplainedWarningsStayLonger() {
+    #expect(Island.dwell(tone: .error, hasDetail: false, hasActions: false) == 6)
+    #expect(Island.dwell(tone: .error, hasDetail: true, hasActions: true) == 6)
+    #expect(Island.dwell(tone: .warning, hasDetail: true, hasActions: false) == 4)
+    #expect(Island.dwell(tone: .warning, hasDetail: false, hasActions: false) == 1.4)
+    #expect(Island.dwell(tone: .warning, hasDetail: true, hasActions: true) == 6)
+    #expect(Island.dwell(tone: .success, hasDetail: true, hasActions: false) == 2)
+    #expect(Island.dwell(tone: .info, hasDetail: false, hasActions: false) == 1.4)
+    #expect(Island.dwell(tone: .progress, hasDetail: false, hasActions: false) == 60)
+  }
+
   @Test func sourceAppIsRecognizedByParent() {
     let music = NowPlayingSnapshot(
       bundleID: "com.apple.Music", parentBundleID: nil, appName: "音乐", title: "t", artist: nil,
@@ -41,6 +53,23 @@ import Testing
     // 别的电源提示宽度照旧
     #expect(
       SystemNotices.powerLevel(plugged: true, percent: 50, low: false).wing == Island.levelWing)
+  }
+
+  /// 刘海左边放得下名字（issue #64 排查时：英文的「Brightness」「Connected」原来定死 90，伸进刘海底下）。中文的音量、静音、
+  /// 亮度、耳机照旧 90；名字长的照名字加宽：前边距 11 + 符号框 22 + 6 + 名字，离刘海还留 8
+  @Test func levelWingsFitTheirNames() {
+    let short: [Island.Level] = [
+      .init(kind: .volume, fraction: 0.5), .init(kind: .volume, fraction: 0.5, muted: true),
+      .init(kind: .brightness, fraction: 0.5),
+      .init(kind: .device, fraction: -1, glyph: "airpodspro"),
+    ]
+    for level in short { #expect(level.wing == Island.levelWing, "\(level.kind)") }
+    let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    for name in ["Connected", "Brightness"] {
+      let level = Island.Level(kind: .device, fraction: -1, glyph: "headphones", caption: name)
+      let width = (name as NSString).size(withAttributes: [.font: font]).width
+      #expect(level.wing >= 11 + 22 + 6 + width + 8, "\(name)")
+    }
   }
 
   static let tokyo: Calendar = {
@@ -94,6 +123,25 @@ import Testing
     #expect(activity.color != nil)
     #expect(NextEvent.activity(declined, join: { _ in }, openCalendar: {}).color == nil)
   }
+
+  /// issue #64：音量 / 亮度旁边的百分比那一格放得下最宽的「100%」，0–99% 都和它一样宽（换数不挪位置）。三处用的字体各量一遍：
+  /// 刘海两边 11 semibold（原来定死 30，「100%」要 32.9，被截成「10…」）、没刘海的那一行 12 semibold、播放卡片的音量 11 regular
+  @Test func percentColumnHoldsHundred() {
+    let fonts: [(CGFloat, Font.Weight, NSFont.Weight)] = [
+      (11, .semibold, .semibold), (12, .semibold, .semibold), (11, .regular, .regular),
+    ]
+    for (size, weight, appKit) in fonts {
+      let font = Font.system(size: size, weight: weight).monospacedDigit()
+      let measure = { (fraction: Double) in
+        NSHostingView(rootView: IslandPercent(fraction: fraction, font: font)).fittingSize.width
+      }
+      let hundred = ("100%" as NSString).size(withAttributes: [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: appKit)
+      ]).width
+      #expect(measure(1) >= hundred, "\(size) \(appKit.rawValue)")
+      for fraction in [0, 0.08, 0.99] { #expect(measure(fraction) == measure(1), "\(fraction)") }
+    }
+  }
 }
 
 /// 最后一批（2026-11-18）：全屏时藏起的认法（数是用户在场把 Safari 全屏时探针记的）、正在播放的颜色样式
@@ -143,6 +191,55 @@ import Testing
     #expect(
       !IslandFullScreen.isFullScreen(
         [Self.menu, elsewhere, filled], screen: Self.screen, top: 38, front: 99))
+  }
+
+  @Test func pinnedReminderNeverHidesInFullScreen() {
+    let notch = CGRect(x: 0, y: 0, width: 1710, height: 1112)
+    let external = CGRect(x: 1710, y: 0, width: 2560, height: 1440)
+    func hides(
+      on screen: CGRect?, _ full: [CGRect], board: Bool = false, level: Bool = false,
+      pinned: Bool = false
+    ) -> Bool {
+      Island.hides(screen: screen, fullScreens: full, board: board, level: level, pinned: pinned)
+    }
+    // 岛所在的那块屏全屏：平时藏——刘海屏、没有刘海的屏都一样（产品体检 D4：原来只认刘海屏）
+    #expect(hides(on: notch, [notch]))
+    #expect(hides(on: external, [external]))
+    // 挂着提醒（边框亮着时能关它的只有岛上那张卡，issue #51）、那一张、音量 / 亮度提示：照常
+    #expect(!hides(on: notch, [notch], pinned: true))
+    #expect(!hides(on: notch, [notch], board: true))
+    #expect(!hides(on: notch, [notch], level: true))
+    // 摆在没全屏的屏上、哪块都没全屏、窗口还没上屏：照常
+    #expect(!hides(on: external, [notch]))
+    #expect(!hides(on: notch, []))
+    #expect(!hides(on: nil, [notch]))
+  }
+
+  @Test func lostSpaceNeedsWindowServerToSayOff() {
+    // 窗口以为排在屏上、窗口服务器的在屏列表里没有它：掉出了当前桌面（issue #55）
+    #expect(IslandFullScreen.lostSpace(visible: true, onScreen: false, hasScreens: true))
+    // 在列表里、没排上去、问不到、屏都没了：都不算
+    #expect(!IslandFullScreen.lostSpace(visible: true, onScreen: true, hasScreens: true))
+    #expect(!IslandFullScreen.lostSpace(visible: false, onScreen: false, hasScreens: true))
+    #expect(!IslandFullScreen.lostSpace(visible: true, onScreen: nil, hasScreens: true))
+    #expect(!IslandFullScreen.lostSpace(visible: true, onScreen: false, hasScreens: false))
+  }
+
+  @Test func onScreenListSeesTransparentPanel() async throws {
+    // 读窗口列表的那一下认得出本进程的窗口：透明度 0、摆在所有屏外面的面板（看不见、不当 key），排上去就在、没排上去不在。
+    // 排上去要等这一拍事件循环走完才交给窗口服务器（正式代码 0.3 s 后才查）：让出一会儿再看
+    let panel = NSPanel(
+      contentRect: CGRect(x: -20000, y: -20000, width: 40, height: 40),
+      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+    panel.alphaValue = 0
+    panel.ignoresMouseEvents = true
+    #expect(IslandFullScreen.isOnScreen(panel.windowNumber) == false)
+    panel.orderFrontRegardless()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(IslandFullScreen.isOnScreen(panel.windowNumber) == true)
+    panel.orderOut(nil)
+    #expect(IslandFullScreen.isOnScreen(0) == nil)
   }
 
   @Test func lightPlatesGetDarkInk() {

@@ -1,5 +1,5 @@
 // 翻译服务配置：列表里只有加进来的服务（体检 B21）——10 个内置服务（智谱、百度、有道、Google、DeepL、微软、火山、腾讯，
-// 2026-11-05 加了不用 key 的系统翻译（macOS 26 起）和有道词典（只查单词））
+// 2026-11-05 加了不用 key 的系统翻译（macOS 26 起）和有道词典（只查单词），2026-11-27 加了公开免费的哔哩哔哩 Index）
 // 可删、在设置「+」里加回来，外加用户自建的 AI 实例（OpenAI 兼容 / Azure / Anthropic，「+」里有厂商预设，D15）。
 // 从没存过列表时默认只有智谱（启用）。列表顺序即结果卡片顺序。
 // 非密钥配置以 JSON 存 UserDefaults，密钥存钥匙串（账户名 "<服务 id>.<字段>"，字段名已定，改名会读不到已存的密钥）。
@@ -11,14 +11,16 @@ import Observation
 nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
   enum Kind: String, Codable, CaseIterable, Sendable {
     // 新的种类只能加在 ai 前面的末尾：原值就是存下来的 id，顺序是设置「+」菜单的顺序
-    case zhipu, baidu, youdao, google, deepl, microsoft, volcengine, tencent, apple, youdaoDict, ai
+    case zhipu, baidu, youdao, google, deepl, microsoft, volcengine, tencent, apple, youdaoDict,
+      bilibili
+    case ai
 
     /// 只查单词和短语的词典类服务：不是单词时不开卡片，不当主结果、不进静默替换（S2）
     var isDictionary: Bool { self == .youdaoDict }
 
     /// 不花钱、不用自己申请 key 就能用的（2026-11-15）：智谱内置的免费模型、微软的 Edge 接口（没填 Key 时）、系统翻译、
-    /// 有道词典。设置「+」菜单里排最前、服务行标「免费」
-    var isFree: Bool { [.zhipu, .microsoft, .apple, .youdaoDict].contains(self) }
+    /// 有道词典、哔哩哔哩 Index（公开的免费接口）。设置「+」菜单里排最前、服务行标「免费」
+    var isFree: Bool { [.zhipu, .microsoft, .apple, .youdaoDict, .bilibili].contains(self) }
 
     /// 默认名（显示用，跟界面语言）。存进 name 的是 defaultName（中文原文）
     var nameResource: LocalizedStringResource {
@@ -33,6 +35,7 @@ nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
       case .tencent: "腾讯翻译"
       case .apple: "系统翻译"
       case .youdaoDict: "有道词典"
+      case .bilibili: "哔哩哔哩 Index"
       case .ai: "AI 服务"
       }
     }
@@ -81,6 +84,11 @@ nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
   var region: String?
   /// DeepL 走自建的 DeepLX 而不是官方接口
   var usesDeepLX: Bool?
+  /// 浮窗里遇到一句外文时讲解（issue #35，只有大模型服务有，默认关）：译文 + 重点词 + 句型（SentenceExplain）。
+  /// 关着存 nil，空着的附加要求也存 nil：都不编码，没设过的服务编出来和以前一字不差（旧版本同步不会当成「更新版本写的」）
+  var explainsSentences: Bool?
+  /// 附加要求（issue #35）：用户写的一段话，浮窗里接在内置提示词后面（翻译、单词、讲解都接），上限 maxExtraPrompt 个字
+  var extraPrompt: String?
 
   /// 内置智谱的两档免费纯文本模型（体检 A17，查智谱开放文档 2026-09：GLM-4.7-Flash 是免费模型、纯文本、能关思考，
   /// 替代了 GLM-4.5-Flash）。以前的第二档是识图用的 glm-4.6v-flash，读到它（或别的不认识的）回落第一档
@@ -88,6 +96,26 @@ nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
 
   static func zhipuModel(_ stored: String?) -> String {
     stored.flatMap { zhipuModels.contains($0) ? $0 : nil } ?? zhipuModels[0]
+  }
+
+  /// 哔哩哔哩 Index 的三种规模（/v1/models 里的通用翻译模型，2026-11-27 实测）：35B-A3B 是默认（官方免费接口主推、最准，
+  /// 官方说明写着还是在训练中的预览版），9B、2B 更快。没放 Nailong（只做中英互译的长文）、Homura（配音控长度）、Echo（语音）
+  static let indexModels = ["Index-Translate-35B-A3B", "Index-Translate-9B", "Index-Translate-2B"]
+
+  /// 内置大模型服务能选的几档（第一档是默认）；别的服务没有
+  var builtinModels: [String] {
+    switch kind {
+    case .zhipu: Self.zhipuModels
+    case .bilibili: Self.indexModels
+    default: []
+    }
+  }
+
+  /// 内置大模型这次用哪档：存的不在里面（旧的识图模型、下架了的）回落第一档；别的服务 nil
+  var builtinModel: String? {
+    builtinModels.first.map { first in
+      model.flatMap { builtinModels.contains($0) ? $0 : nil } ?? first
+    }
   }
 
   /// 没改过名（存的还是中文默认名）时不是用户写的字：显示跟界面语言（存的不动）。AI 服务没改名的「AI 服务」也算
@@ -111,9 +139,10 @@ nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
   static var zhipu: TranslateService { builtin(.zhipu) }
 
   static func builtin(_ kind: Kind) -> TranslateService {
-    TranslateService(
-      id: kind.rawValue, kind: kind, name: kind.defaultName, isEnabled: kind == .zhipu,
-      model: kind == .zhipu ? zhipuModels[0] : nil)
+    var service = TranslateService(
+      id: kind.rawValue, kind: kind, name: kind.defaultName, isEnabled: kind == .zhipu)
+    service.model = service.builtinModels.first
+    return service
   }
 
   static func newAI() -> TranslateService {
@@ -160,7 +189,35 @@ nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
   ]
 
   /// 流式输出（逐字显示、按行内 Markdown 渲染）的服务：大模型类
-  var isStreaming: Bool { kind == .zhipu || kind == .ai }
+  var isStreaming: Bool { [.zhipu, .bilibili, .ai].contains(kind) }
+
+  /// 附加要求最多多少个字（设置页、导入的文件都截到它）
+  static let maxExtraPrompt = 1000
+
+  /// 设置页写进去的附加要求：去掉 NUL、截到上限，空的存 nil（首尾空白不去：正在打的字后面那个空格不能被吃掉）
+  static func storedExtraPrompt(_ text: String) -> String? {
+    let text = String(text.replacing("\0", with: "").prefix(maxExtraPrompt))
+    return text.isEmpty ? nil : text
+  }
+
+  /// 真要用的附加要求（发请求、导入文件时）：再去掉首尾空白，空的是 nil
+  static func cleanedExtraPrompt(_ text: String?) -> String? {
+    guard let text = text.flatMap(storedExtraPrompt) else { return nil }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+  }
+
+  /// 这次请求这个服务讲不讲解：浮窗里、一句外文（request.explainable）、不是查词、打开了讲解
+  func explains(_ request: TranslateRequest) -> Bool {
+    isStreaming && request.inPanel && request.explainable && !request.isWord
+      && explainsSentences == true
+  }
+
+  /// 这次请求要接上的附加要求：只在浮窗里（划词翻译并替换、截图盖回要干净的译文）
+  func extraPrompt(for request: TranslateRequest) -> String? {
+    guard isStreaming, request.inPanel else { return nil }
+    return Self.cleanedExtraPrompt(extraPrompt)
+  }
 
   var secretFields: [SecretField] {
     switch kind {
@@ -197,13 +254,15 @@ nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
         SecretField(name: "secretId", label: "SecretId"),
         SecretField(name: "secretKey", label: "SecretKey"),
       ]
-    case .apple, .youdaoDict: []
+    // 哔哩哔哩 Index 用的是公开的固定 key（BiliIndex.publicKey），不是密钥
+    case .apple, .youdaoDict, .bilibili: []
     }
   }
 
-  /// 翻译会话、静默替换、截图翻译和设置页「测试连接」都从这里发：大模型的原文太长时先按段切开、依次翻（X2，`LongText`）
+  /// 翻译会话、静默替换、截图翻译和设置页「测试连接」都从这里发：大模型的原文太长时先按段切开、依次翻（X2，`LongText`）。
+  /// 单词模式、讲解不切（讲解只给一句不长的原文，SentenceExplain.maxWeight）
   func translate(_ request: TranslateRequest) -> AsyncThrowingStream<String, Error> {
-    if !request.isWord, let tokens = outputTokens {
+    if !request.isWord, !explains(request), let tokens = outputTokens {
       let pieces = LongText.split(request.text, budget: LongText.budget(outputTokens: tokens))
       if pieces.count > 1 {
         return LongText.stream(request, pieces: pieces) { [self] in dispatch($0) }
@@ -217,6 +276,7 @@ nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
   var outputTokens: Int? {
     switch kind {
     case .zhipu: return Zhipu.maxTokens
+    case .bilibili: return BiliIndex.maxTokens
     case .ai:
       let aiProtocol = aiProtocol ?? .openai
       if aiProtocol == .anthropic { return 4096 }
@@ -241,6 +301,7 @@ nonisolated struct TranslateService: Codable, Identifiable, Hashable, Sendable {
     case .tencent: Tencent.stream(request, service: self)
     case .apple: AppleTranslation.stream(request, service: self)
     case .youdaoDict: YoudaoDict.stream(request, service: self)
+    case .bilibili: BiliIndex.stream(request, service: self)
     }
   }
 

@@ -35,6 +35,8 @@ import UniformTypeIdentifiers
   @ObservationIgnored var retranslate: (HistoryStore.Entry) -> Void = { _ in }
   /// 「清空历史…」：开确认框（协调器接上，确认框挂在浮窗根视图上）
   @ObservationIgnored var confirmClear: () -> Void = {}
+  /// 「记成便签」：把这条的原文记成一条新便签（产品体检 C7，AppDelegate 接上；便签关着时这一行不出现）
+  @ObservationIgnored var recordNote: ((String) -> Void)?
 
   /// ⌘K 动作菜单（体检 C6）开着：搜索框这时改成过滤它（actionQuery），↑↓ ↩ 选择执行
   var showsActions = false {
@@ -119,7 +121,10 @@ import UniformTypeIdentifiers
       entries = self.entries
     }
     selectionMotion = Style.isKeyRepeat ? .instant : .snap
-    selectedID = entries[(current + offset + entries.count) % entries.count].id
+    let entry = entries[(current + offset + entries.count) % entries.count]
+    selectedID = entry.id
+    // 焦点一直在搜索框：说出选中的原文和译文（A1）
+    Island.announceSettled(entry.source, Island.excerpt(entry.result))
   }
 
   /// 单击选中（指针驱动，glide）
@@ -192,7 +197,7 @@ import UniformTypeIdentifiers
     let editor = event.window?.firstResponder as? NSTextView
     if let editor, !editor.isFieldEditor { return false }
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-    let code = Int(event.keyCode)
+    let code = event.typedKeyCode  // 按打出来的字认（E2）
     if flags == [.command, .shift], code == kVK_ANSI_C {
       guard let entry = selected else {
         NSSound.beep()
@@ -257,6 +262,15 @@ import UniformTypeIdentifiers
       Item(title: "复制原文", symbol: "text.quote", shortcut: "⇧⌘C") { [unowned self] in
         copy(entry, source: true)
       },
+    ]
+    // 指向便签的那一行跟着便签的开关（mac-native §1）
+    if Feature.notes.isOn, let recordNote {
+      items.append(
+        Item(title: "记成便签", symbol: HotKeyAction.noteFromSelection.symbol) {
+          recordNote(entry.source)
+        })
+    }
+    items += [
       Item(
         title: entry.favorite ? "取消收藏" : "收藏", symbol: entry.favorite ? "star.slash" : "star",
         shortcut: "⌘D"
@@ -306,6 +320,7 @@ import UniformTypeIdentifiers
       guard !actions.isEmpty else { break }
       let offset = selector == #selector(NSResponder.moveUp(_:)) ? -1 : 1
       actionSelection = (actionSelection + offset + actions.count) % actions.count
+      ActionMenu.announce(actions[actionSelection])
     case #selector(NSResponder.insertNewline(_:)):
       guard let selectedAction else {
         NSSound.beep()
@@ -474,7 +489,7 @@ struct HistoryView: View {
   private func header(_ title: String) -> some View {
     Text(title)
       .font(.system(size: 11, weight: .semibold))
-      .foregroundStyle(.tertiary)
+      .foregroundStyle(Style.metaText)
       .padding(.leading, 10)
       .padding(.bottom, 2)
       .frame(
@@ -726,15 +741,22 @@ enum HistoryMenu {
     FilePanel.begin(panel) { response in
       guard response == .OK, let url = panel.url else { return }
       let text = anki ? HistoryStore.tsv(entries) : "\u{FEFF}" + HistoryStore.csv(entries)
-      do {
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        island?.show(
-          "已导出 \(entries.count) 条", detail: "\(url.lastPathComponent)",
-          symbol: "square.and.arrow.up.circle.fill", actions: [.reveal(url)])
-      } catch {
-        island?.show("导出失败", detail: "\(error.localizedDescription)", tone: .error)
+      Task {
+        do {
+          try await write(text, to: url)
+          island?.show(
+            "已导出 \(entries.count) 条", detail: "\(url.lastPathComponent)",
+            symbol: "square.and.arrow.up.circle.fill", actions: [.reveal(url)])
+        } catch {
+          island?.show("导出失败", detail: "\(error.localizedDescription)", tone: .error)
+        }
       }
     }
+  }
+
+  /// 写文件在主线程外（第五轮体检 P2）：选的文件夹可能在卡住的网络盘上
+  @concurrent private static func write(_ text: String, to url: URL) async throws {
+    try text.write(to: url, atomically: true, encoding: .utf8)
   }
 
   /// 清空非收藏的历史（确认框由调用方弹，文案「清空翻译历史？」「收藏的记录会保留」）；结果用刘海说
@@ -789,7 +811,7 @@ private struct HistoryRow: View {
         }
         .font(.system(size: 11))
         .monospacedDigit()
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(Style.metaText)
         .contentTransition(.opacity)
         if entry.favorite {
           Image(systemName: "star.fill")
