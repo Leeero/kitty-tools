@@ -1,5 +1,6 @@
 // 截图历史窗口的界面（历史第 2 批，拍板 C1）：左边按日期分组的缩略图网格（顶上搜索和筛选），
-// 选中一条右边是大预览、信息和一排操作。模型和窗口在 ShotHistoryWindow.swift。
+// 选中一条右边是大预览、信息和一排操作；网格底下一行「共 N 条 · 保留 N 天」+「清空历史…」（issue #62）。
+// 模型和窗口在 ShotHistoryWindow.swift。
 // 文件末尾的 ShotThumbnail（缩略图在主线程外读、读好再画）是这里和晾衣绳的卡片共用的。
 // Whisker：系统皮肤的窗口（同设置窗、全部便签窗口），卡片圆角 card，选中那张画 2 pt 强调色描边
 // （强调色只标「现在该操作的东西」，核心 §1.2），空状态用 EmptyState（按实际设置说：保留几天、历史关着时给打开的入口）。
@@ -24,7 +25,10 @@ struct ShotHistoryView: View {
 
   var body: some View {
     HStack(spacing: 0) {
-      grid
+      VStack(spacing: 0) {
+        grid
+        if !model.history.items.isEmpty { clearBar }
+      }
       let chosen = model.chosen
       if chosen.count > 1 {
         Divider()
@@ -69,6 +73,12 @@ struct ShotHistoryView: View {
     } message: {
       Text("历史里这几条连同留着的原图一起删掉，不能撤销；已经存到文件夹里的文件不动。")
     }
+    // 和 设置 › 截图 › 截图历史「现在清空…」同一句
+    .confirmationDialog("清空截图历史？", isPresented: $model.confirmsClear) {
+      Button("清空", role: .destructive) { model.clear() }
+    } message: {
+      Text("\(model.history.items.count) 条历史连同留着的原图一起删掉，不能撤销；已经存到文件夹里的文件不动。")
+    }
     .symbolEffectsRemoved(reduceMotion)
     .appAccent()
   }
@@ -98,14 +108,15 @@ struct ShotHistoryView: View {
         Button("全选") { model.pickAll() }.keyboardShortcut("a")
         Button("拷贝") { model.copySelection() }
           .keyboardShortcut("c").disabled(!model.canCopy)
+        // 钉图是单键 T（同截图时的钉图；第五轮体检 U4③：⌘P 是系统留给打印的）
+        Button("钉到屏幕") { if let item { model.actions.pin(item) } }
+          .keyboardShortcut("t", modifiers: []).disabled(!isImage)
       }
       .disabled(searching)
       Button("改标注") { if let item { edit(item) } }
         .keyboardShortcut(.return, modifiers: []).disabled(item == nil)
       Button(ScreenshotOutput.saveTitle) { model.saveSelection() }
         .keyboardShortcut("s").disabled(!model.canSave)
-      Button("钉到屏幕") { if let item { model.actions.pin(item) } }
-        .keyboardShortcut("p").disabled(!isImage)
       Button("识字并拷贝") { if let item { model.actions.recognize(item) } }
         .keyboardShortcut("o").disabled(!isImage)
       Button("在访达中显示") { model.revealSelection() }
@@ -178,6 +189,32 @@ struct ShotHistoryView: View {
     }
   }
 
+  /// 网格底下一行（issue #62，同全部便签窗口「最近删除」底下那一行）：一共几条、留多久 + 「清空历史…」。
+  /// 条数是整个历史的（清空不看搜索和筛选）；历史空了就不画
+  private var clearBar: some View {
+    VStack(spacing: 0) {
+      Hairline()
+      HStack(spacing: 8) {
+        Text(Self.countLine(count: model.history.items.count, days: historyDays))
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        Spacer(minLength: 4)
+        DangerButton("清空历史…") { model.confirmsClear = true }
+          .controlSize(.small)
+      }
+      .padding(.horizontal, 16)  // 和网格的边距一样
+      .frame(height: 36)
+    }
+  }
+
+  /// 底下那一行左边：共几条 · 保留几天（0 = 一直留着）
+  static func countLine(count: Int, days: Int) -> String {
+    days > 0
+      ? String(localized: "共 \(count) 条 · 保留 \(days) 天")
+      : String(localized: "共 \(count) 条 · 一直留着")
+  }
+
   /// 网格里一条都没有时：搜不到 / 历史关着（给去设置的入口）/ 还没有（保留几天照设置说）
   @ViewBuilder private var emptyState: some View {
     if !model.search.isEmpty {
@@ -187,7 +224,7 @@ struct ShotHistoryView: View {
     } else if !(screenshotOn && keepsHistory) {
       EmptyState(symbol: "clock.arrow.circlepath", title: "截图历史已关闭") {
         VStack(spacing: 6) {
-          Text("在 设置 › 截图 里打开「保留截图历史」，截图、长截图和录屏录音就会留在这里")
+          Text("在 设置 › 截图 › 截图历史 里打开「保留截图历史」，截图、长截图和录屏录音就会留在这里")
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
           Button("打开设置", action: model.openSettings)
@@ -297,7 +334,8 @@ struct ShotHistoryView: View {
         row(String(localized: "另存为…"), "square.and.arrow.down.on.square", key: "⇧⌘S") {
           model.actions.saveAs(item)
         }
-        row(String(localized: "钉到屏幕"), "pin", key: "⌘P") { model.actions.pin(item) }
+        row(ShelfCard.Command.share.title, "square.and.arrow.up") { model.actions.share(item) }
+        row(String(localized: "钉到屏幕"), "pin", key: "T") { model.actions.pin(item) }
         row(String(localized: "识字并拷贝"), "text.viewfinder", key: "⌘O") {
           model.actions.recognize(item)
         }
@@ -305,8 +343,12 @@ struct ShotHistoryView: View {
         row(String(localized: "打开"), "play.rectangle", key: "↩") { model.open(item) }
         // 录制的拷的是文件（第四轮体检 U1：原来只有 ⌘C，这里没有）；录屏另有转成 GIF、压缩（同视频卡）
         row(String(localized: "拷贝"), "doc.on.doc", key: "⌘C") { model.actions.copy(item) }
+        row(ShelfCard.Command.share.title, "square.and.arrow.up") { model.actions.share(item) }
         ForEach(model.jobs(for: item), id: \.self) { job in
           row(job.title, job.symbol) { model.actions.convert(item, job) }
+        }
+        if ShotHistory.canTrim(item) {
+          row(ShelfCard.Command.trim.title, "scissors") { model.trim(item) }
         }
       }
       row(String(localized: "在访达中显示"), "folder", key: "⇧⌘R") { model.reveal(item) }
@@ -347,24 +389,32 @@ struct ShotHistoryView: View {
       Button("删除 \(chosen.count) 项", role: .destructive) {
         model.deleting = chosen.map(\.id)
       }
-    } else if item.filePath == nil {
-      Button("改标注") { edit(item) }
-      Button("拷贝") { model.actions.copy(item) }
-      Button(ScreenshotOutput.saveTitle) { model.actions.save(item) }
-      Button("另存为…") { model.actions.saveAs(item) }
-      Button("钉到屏幕") { model.actions.pin(item) }
-      Button("识字并拷贝") { model.actions.recognize(item) }
     } else {
-      Button("打开") { model.open(item) }
-      Button("拷贝") { model.actions.copy(item) }
-      ForEach(model.jobs(for: item), id: \.self) { job in
-        Button(job.title) { model.actions.convert(item, job) }
+      // 单张：「在访达中显示」「删除」只在这一支（原来写在 if 外面，多选时菜单底下又多一套单张的）
+      if item.filePath == nil {
+        Button("改标注") { edit(item) }
+        Button("拷贝") { model.actions.copy(item) }
+        Button(ScreenshotOutput.saveTitle) { model.actions.save(item) }
+        Button("另存为…") { model.actions.saveAs(item) }
+        Button(ShelfCard.Command.share.title) { model.actions.share(item) }
+        Button("钉到屏幕") { model.actions.pin(item) }
+        Button("识字并拷贝") { model.actions.recognize(item) }
+      } else {
+        Button("打开") { model.open(item) }
+        Button("拷贝") { model.actions.copy(item) }
+        Button(ShelfCard.Command.share.title) { model.actions.share(item) }
+        ForEach(model.jobs(for: item), id: \.self) { job in
+          Button(job.title) { model.actions.convert(item, job) }
+        }
+        if ShotHistory.canTrim(item) {
+          Button(ShelfCard.Command.trim.title) { model.trim(item) }
+        }
       }
+      Button("在访达中显示") { model.reveal(item) }
+        .disabled(!model.hasFile(item))
+      Divider()
+      Button("删除", role: .destructive) { model.deleting = [item.id] }
     }
-    Button("在访达中显示") { model.reveal(item) }
-      .disabled(!model.hasFile(item))
-    Divider()
-    Button("删除", role: .destructive) { model.deleting = [item.id] }
   }
 
   /// 双击 / 「改标注」：录制的那几条双击是用默认 App 打开（拍板 C3）

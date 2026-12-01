@@ -9,12 +9,22 @@ import Foundation
 struct PluginPermission {
   let kind: Permissions.Kind
   let reason: LocalizedStringResource
-  /// 打开这个偏好（Bool，没存过 = 关）才要；nil = 添加了就要
+  /// 打开这个偏好（Bool，没存过 = 关）才要；nil = 添加了就要。例外：Prefs.trackpadEdge 是「四条边里有一条设了动作，或者有手势发快捷键、系统动作」（isOn(_:in:)）
   var option: String? = nil
 
   /// 此刻缺不缺：要它（添加了就要，或开关开着）、而且这台确定没给（查不了的不算缺）
   func isMissing(isOn: (String) -> Bool, granted: (Permissions.Kind) -> Bool?) -> Bool {
     (option.map(isOn) ?? true) && granted(kind) == false
+  }
+
+  /// option 开没开：一般是一个开关；触控板手势的边缘滑动不是一个开关，是四条边里有一条设了动作（issue #59 E1）
+  static func isOn(_ option: String, in defaults: UserDefaults) -> Bool {
+    option == Prefs.trackpadEdge
+      ? EdgeSlide.anyOn(in: defaults)
+        || TrackpadGestureBindings(
+          text: defaults.string(forKey: Prefs.trackpadGestureBindings) ?? ""
+        ).needsAccessibility
+      : defaults.bool(forKey: option)
   }
 }
 
@@ -44,8 +54,7 @@ extension Feature {
     switch self {
     case .notes, .reminders: .notesAndReminders
     case .launchpad, .dockPreview, .finderMenu, .island: .desktop
-    case .smoothScroll: .keyboardAndMouse
-    case .appShortcuts: .keyboardAndMouse
+    case .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures: .keyboardAndMouse
     case .statusScreen, .keepAwake, .bluetoothSnooze: .sleepAndScreen
     default: nil
     }
@@ -62,7 +71,11 @@ extension Feature {
         PluginPermission(kind: .screenRecording, reason: "截窗口的缩略图；没有它只列窗口的名字"),
       ]
     case .finderMenu:
-      [PluginPermission(kind: .finderExtension, reason: "系统要你自己打开一次访达扩展，右键里才会出现这几项")]
+      [
+        PluginPermission(kind: .finderExtension, reason: "系统要你自己打开一次访达扩展，右键里才会出现这几项"),
+        PluginPermission(
+          kind: .accessibility, reason: "打开「⌘X 剪切、⌘V 移动」时接住访达里的这两个键", option: Prefs.finderMenuKeys),
+      ]
     case .bluetoothSnooze:
       [PluginPermission(kind: .bluetooth, reason: "开关蓝牙；没有它这个插件什么都不做")]
     case .smoothScroll:
@@ -77,6 +90,12 @@ extension Feature {
         PluginPermission(
           kind: .automation, reason: "正在播放读不到时，控制「音乐」「Spotify」的播放", option: Prefs.islandNowPlaying),
       ]
+    case .trackpadGestures:
+      [
+        PluginPermission(
+          kind: .accessibility, reason: "设了边缘滑动、发快捷键或系统动作时发按键，滑着时让指针停在原处",
+          option: Prefs.trackpadEdge)
+      ]
     default: []
     }
   }
@@ -86,17 +105,20 @@ extension Feature {
   @MainActor func missingPermissions(_ defaults: UserDefaults = .standard) -> [PluginPermission] {
     guard isOn else { return [] }
     return pluginPermissions.filter {
-      $0.isMissing(isOn: defaults.bool(forKey:), granted: \.isGranted)
+      $0.isMissing(isOn: { PluginPermission.isOn($0, in: defaults) }, granted: \.isGranted)
     }
   }
 
   /// 添加状态跟不跟同步（拍板 F2）：一添加就要这台弹授权框、去系统设置打开的（程序坞预览、访达右键、睡眠关蓝牙、平滑滚动、
   /// App 快捷键——同步
   /// 过去会在那台凭空弹框；平滑滚动还跟这台接没接鼠标有关），和跟这台的屏幕、触控板有关的（启动台，连同它整页的设置）只在这台。
-  /// 状态屏只在进入时才要辅助功能，跟着同步
+  /// 状态屏只在进入时才要辅助功能，跟着同步。触控板手势跟这台有没有触控板、系统的三指手势开没开有关，也只在这台（绑了什么照样同步）
   var syncsAddition: Bool {
-    ![.launchpad, .dockPreview, .finderMenu, .bluetoothSnooze, .smoothScroll, .appShortcuts]
-      .contains(self)
+    ![
+      .launchpad, .dockPreview, .finderMenu, .bluetoothSnooze, .smoothScroll, .appShortcuts,
+      .keyRemapping, .trackpadGestures,
+    ]
+    .contains(self)
   }
 
   /// 介绍页「能做什么」：两三条
@@ -111,31 +133,38 @@ extension Feature {
         "一次、每天、每周、每月，或每隔一阵提醒一次", "到点在刘海岛、屏幕边框或全屏提醒你，能稍后再响",
         "启动器里打一句话就能建一条")
     case .statusScreen:
-      Self.points(
-        "离开电脑时盖住所有屏幕，显示「马上回来」这类告示", "拦住键盘鼠标，擦屏幕、孩子乱按都不怕；按住 Esc 退出",
-        "有哪些状态、各是什么样子都能自己改")
+      // 「盖住所有屏幕，显示告示」交给介绍页顶上的小预览（产品体检 L4）
+      Self.points("拦住键盘鼠标，擦屏幕、孩子乱按都不怕；按住 Esc 退出", "有哪些状态、各是什么样子都能自己改")
     case .launchpad:
       Self.points("全屏的 App 图标网格：翻页、搜索、拖成文件夹", "触控板捏合或触发角打开")
     case .dockPreview:
       Self.points("鼠标停在程序坞的 App 图标上，弹出它所有窗口的缩略图", "点一张切过去，悬停点 ✕ 关掉；按 ⌘Tab 时也能显示")
     case .finderMenu:
-      Self.points("在访达里右键：新建文件、拷贝路径、用指定的 App 打开", "移动、复制到常用的位置，压缩和解压")
+      Self.points(
+        "在访达里右键：新建文件、拷贝路径、用指定的 App 打开", "移动、复制到常用的位置，压缩和解压",
+        "能在访达里用 ⌘X 剪切、⌘V 移动")
     case .keepAwake:
       Self.points("手动开一段：无限期、几小时，或到某一刻", "按时段自动开，比如工作日 9:00–18:00", "可以只防系统睡眠、让屏幕照常熄")
     case .bluetoothSnooze:
       Self.points("合上盖子睡下去时关掉蓝牙，放进包里不会被蓝牙鼠标、键盘弄醒", "醒来时只打开睡前自己关掉的蓝牙；接着外接显示器时不关")
     case .smoothScroll:
       Self.points(
-        "普通鼠标的滚轮像触控板那样滑着滚；滑多久、一格滚多远都能调", "鼠标单独反向，触控板不变",
+        "普通鼠标的滚轮像触控板那样滑着滚；滑多久、一格滚多远都能调", "鼠标单独反向（妙控鼠标也行），触控板不变",
         "在游戏、虚拟机这类自己管滚轮的 App 里自动照原样，也能自己加")
     case .appShortcuts:
       Self.points(
         "在任何 App 里单独按住 ⌘ 一会儿，弹出它菜单里的全部快捷键，按菜单分组；按哪个键能换成 ⌥ ⌃ ⇧",
         "按着那个键再按别的键，这一下照常给 App；点一行直接执行",
-        "点一下搜索框能留住，打字搜菜单里的名字")
-    case .island:
+        "点一下搜索框能留住，打字搜菜单里的名字；启动器里打字也搜得到当前 App 的菜单项，没有快捷键的也算")
+    case .keyRemapping:
+      Self.points("为每把键盘分别选择源键和目标键", "支持 F1–F24 和苹果的 🌐 Globe / Fn")
+    case .trackpadGestures:
       Self.points(
-        "点刘海叫出快捷动作和最近的提示", "录屏计时、提醒倒数、正在播放的歌挂在刘海两边", "能另外打开下一个日程、音量和亮度")
+        "三指、四指、五指的轻点、双击、长按，和单指在四个角的轻点、双击，各打开一个功能、运行一条启动器命令、发一个快捷键或做一样系统动作，也能只在某个 App 里做",
+        "一根手指顺着触控板的边滑动调亮度、音量、切换 App、快进快退，滑着时指针停在原处", "在快捷键页里停用了快捷键的 App 里，轻点、长按同样不响应")
+    case .island:
+      // 「点刘海叫出快捷动作和最近的提示」交给介绍页顶上的小预览（产品体检 L4）
+      Self.points("录屏计时、提醒倒数、正在播放的歌挂在刘海两边", "能另外打开下一个日程、音量和亮度")
     default: []
     }
   }
@@ -153,6 +182,8 @@ extension Feature {
     case .bluetoothSnooze: "添加后自己工作，没有快捷键和菜单"
     case .smoothScroll: "添加后拨鼠标滚轮就是；按住 ⌥ 滚动临时不平滑，按住 ⇧ 左右滚"
     case .appShortcuts: "单独按住 ⌘ 约 1 秒（按哪个键、多久都能改）；不想长按的话在快捷键页另设一个组合"
+    case .keyRemapping: "选中键盘，再添加一条映射规则"
+    case .trackpadGestures: "添加后四指轻点触控板打开剪贴板历史；别的手势、四个角和四条边在这个插件的设置里选"
     case .island: "点刘海、指针停在刘海上，或用快捷键打开"
     default: nil
     }
@@ -166,15 +197,40 @@ extension Feature {
     case .statusScreen: "没进入时什么都不跑"
     case .launchpad: "看着触控板捏合和触发角，装卸 App 时重扫一遍"
     case .dockPreview: "看着程序坞；鼠标停在图标上才截缩略图"
-    case .finderMenu: "只在你右键时动"
+    case .finderMenu: "只在你右键时动；打开了「⌘X 剪切、⌘V 移动」才看着按给访达的这两个键，别的键不看、不记"
     case .keepAwake: "开着时让系统别睡；没开时什么都不跑"
     case .bluetoothSnooze: "等着电脑睡下去；醒来时只打开睡前自己关掉的蓝牙"
     case .smoothScroll: "接住鼠标滚轮，在单独一条线程上滑出去；不碰触控板，没在滚时什么都不做"
-    case .appShortcuts: "看着设的那个键有没有单独按住；按够了才读一次前台 App 的菜单，不存"
+    case .appShortcuts: "看着设的那个键有没有单独按住；按够了、或者在启动器里打字时才读一次前台 App 的菜单，启动器收起半分钟后丢掉"
+    case .keyRemapping: "映射交给系统做，不看你按了什么键；只在键盘连上、断开和电脑醒来时核对一遍"
+    case .trackpadGestures:
+      "设了手势才读触控板上的手指，只认没挪动的轻点和长按；设了角落时另看鼠标什么时候按下，碰上系统的点按就不做；设了边缘滑动时另看指针移动，只在滑着时把它留在原处；设了切换 App、快进快退时另记前台换到了哪个 App；有辅助功能授权时另看鼠标键，几根手指一起按下去的那一下算轻点、不再点到东西；一个都没设时什么都不读"
     case .island:
       "看着指针有没有停在刘海上；打开了系统提示才听电源、耳机、网络，打开了正在播放才起一个读播放信息的小进程，打开了下一个日程才读日历，打开了音量和亮度才接那五个键。不添加时提示照常弹"
     default: nil
     }
+  }
+
+  // 没有刘海屏的 Mac 上刘海岛换一套说法（产品体检 A4，2026-11-27）：点刘海用不了，介绍页、插件页那一行、欢迎引导里不说「点刘海」。
+  // notch 由界面传（Island.notchScreen != nil；截图自检摆），别的插件照旧
+
+  /// 一句话（插件页那一行、介绍页页头、引导）
+  func blurb(notch: Bool) -> LocalizedStringResource {
+    guard self == .island, !notch else { return blurbResource }
+    return "用快捷键叫出快捷动作，提醒倒数、下一个日程挂在菜单栏上、点开是卡片"
+  }
+
+  /// 介绍页「能做什么」
+  func pluginPoints(notch: Bool) -> [LocalizedStringResource] {
+    guard self == .island, !notch else { return pluginPoints }
+    return Self.points(
+      "用快捷键叫出快捷动作和最近的提示", "提醒倒数、下一个日程挂在菜单栏上，点一下展开成卡片", "能另外打开下一个日程、音量和亮度")
+  }
+
+  /// 介绍页「怎么用」那一句
+  func pluginHowTo(notch: Bool) -> LocalizedStringResource? {
+    guard self == .island, !notch else { return pluginHowTo }
+    return "用快捷键打开，添加后在它的设置页第一行设"
   }
 
   /// switch 的分支是数组字面量时只有第一个分支的字被抽进目录（同元组，TRANSLATION.md 二）：经这个收参数的小函数传

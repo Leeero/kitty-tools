@@ -13,7 +13,8 @@
 // - hotkeys：存过的全局快捷键（动作 → 组合，null = 清除了）；没存过的不写，跟默认。截图时能改的键（2026-11-06，ShotKeys）
 //   也在这里，键名是「shot.<名字>」（旧版本只认动作名，原样忽略它们；不升 format）；
 // - translateServices / searchEngines：两张列表现在的样子；
-// - clips + clipGroups：片段和文字类的收藏（正文、备注、所在收藏夹的名字、复制时间），收藏夹的名字按顺序；
+// - clips + clipGroups：片段和文字类的收藏（正文、备注、所在收藏夹的名字、复制时间；片段的关键词（2026-11-22 片段展开，
+//   旧版本不认识它、原样忽略，不升 format）），收藏夹的名字按顺序；
 // - vocabulary：生词本（收藏的翻译）；
 // - notes：便签（没删的，含归档；每条带编号、标题、正文、颜色、建于、改于、修订号、归档、固定、顺序）；这三类是明文；
 // - secrets：翻译服务的密钥，默认不带；要带就用密码加密（PBKDF2-HMAC-SHA256 → AES-256-GCM），文件里没有明文密钥。
@@ -62,6 +63,8 @@ struct SettingsArchive: Codable, Equatable {
     /// 所在收藏夹的名字
     var group: String?
     var copiedAt: Date
+    /// 片段的关键词（片段展开，2026-11-22）：没有时不写这一项；旧版本不认识它、照常读文件（同便签的 tint，不升格式号）
+    var keyword: String? = nil
   }
 
   /// 生词本的一条（收藏的翻译）
@@ -257,7 +260,7 @@ struct SettingsArchive: Codable, Equatable {
   /// 1 = 第一次发布（0.3.2）时的样子，六类；2 = 加了第七类「便签」（0.5.0），别的没变——格式 1 的文件照常读。
   /// 发布之后再加类别、改字段含义就升它：旧版本读到更新的文件会说「先更新」（0.3.2–0.4.0 读格式 2 的文件就是这样，
   /// 连 0.5.0 起写的每日自动备份也是；不带便签的文件也写 2，不为它另留一条路）。
-  /// 2026-11-05 翻译服务加了两种（系统翻译 apple、有道词典 youdaoDict）**没升**：旧版本整份解码，列表里有新种类时
+  /// 2026-11-05 翻译服务加了两种（系统翻译 apple、有道词典 youdaoDict）、2026-11-27 又加了哔哩哔哩 Index（bilibili），都**没升**：旧版本整份解码，列表里有新种类时
   /// 报 unreadable（那句话本来就写了「或者来自更新版本」），不会悄悄丢东西；不含新种类的文件旧版本照常能读
   static let currentFormat = 2
   /// 文件再大就不读、不写（只有设置时几 KB；带上片段、收藏、生词本也很少过 1 MB，单条文字最大 5 MB）。
@@ -313,6 +316,8 @@ struct SettingsArchive: Codable, Equatable {
     kinds[Prefs.launcherAppAliases] = .text
     kinds[Prefs.launcherCommandsOff] = .text
     kinds[Prefs.launcherCommandHotKeys] = .text
+    // 触控板手势绑的命令编号是脚本的路径，九行长一点就过了 string 的 4096 字
+    kinds[Prefs.trackpadGestureBindings] = .text
     // 启动台的布局是用户的数据，不按字符串的 4096 字上限走，也不「文件里没有就删本机的」：单独收（capture / sanitized /
     // apply 里那三处），和状态屏的状态列表一个待遇
     kinds[Prefs.launchpadLayout] = nil
@@ -573,7 +578,7 @@ struct SettingsArchive: Codable, Equatable {
   }
 
   /// 丢掉不该进偏好的：不认识的键和动作、类型或范围不对的值、过不了录制框规则的快捷键（重复的组合留给靠前的动作）、
-  /// id 不合规或重复、字段长得离谱的服务和搜索（整条不要，不截断：截了地址就不是原来那个地址）。译文字号夹进滑块的范围，
+  /// id 不合规或重复、字段长得离谱的服务和搜索（整条不要，不截断：截了地址就不是原来那个地址）。译文字号、截图圆角夹进滑块的范围，
   /// 状态屏的状态列表换成收拾过的（StatusPreset.sanitized）
   private func sanitized() -> SettingsArchive {
     var clean = self
@@ -592,6 +597,11 @@ struct SettingsArchive: Codable, Equatable {
         let range = TranslateCoordinator.fontScales
         kept[Prefs.translateFontScale] = .double(
           min(max(scale, range.lowerBound), range.upperBound))
+      }
+      if let radius = kept[Prefs.screenshotCornerRadius].flatMap(Kind.double.plist) as? Double {
+        let range = Prefs.screenshotCornerRadii
+        kept[Prefs.screenshotCornerRadius] = .double(
+          min(max(radius, range.lowerBound), range.upperBound))
       }
       if case .statuses(let list)? = kept[Prefs.statusScreenPresets] {
         kept[Prefs.statusScreenPresets] = .statuses(StatusPreset.sanitized(list))
@@ -636,6 +646,13 @@ struct SettingsArchive: Codable, Equatable {
           && (service.region ?? "").wholeMatch(of: /[A-Za-z0-9-]{0,64}/) != nil
         return valid && fits && ids.insert(service.id).inserted
       }
+      // 讲解开关只认 true、附加要求去 NUL 截到上限（issue #35；关着、空着都存 nil，同本机）
+      .map { service in
+        var service = service
+        service.explainsSentences = service.explainsSentences == true ? true : nil
+        service.extraPrompt = TranslateService.cleanedExtraPrompt(service.extraPrompt)
+        return service
+      }
     }
     clean.searchEngines = searchEngines.map { engines in
       var ids: Set<String> = []
@@ -655,6 +672,8 @@ struct SettingsArchive: Codable, Equatable {
     if clips == nil { clean.clipGroups = nil }
     // 片段 / 收藏：要有正文、不超过剪贴板单条文字的上限、确实是留下的；收藏夹的名字不合规、收藏夹已经够多的只是不归进去，
     // 备注长得离谱的只是不带备注
+    // 关键词：一个文件里两条片段用了同一个的，只留第一条的
+    var keywords = Set<String>()
     clean.clips = clips.map { clips in
       clips.prefix(Self.maxClips).compactMap { clip in
         guard !clip.text.isEmpty, clip.text.utf8.count <= ClipboardWatcher.maxTextBytes,
@@ -667,6 +686,11 @@ struct SettingsArchive: Codable, Equatable {
             ? name : nil
         }
         if let note = clip.note, note.isEmpty || note.count > 10_000 { clip.note = nil }
+        // 关键词只给片段、只收合规的（SnippetKeyword）；不合规的只是不带关键词
+        clip.keyword = clip.keyword.flatMap { keyword in
+          clip.snippet && SnippetKeyword.isValid(keyword) && keywords.insert(keyword).inserted
+            ? keyword : nil
+        }
         return clip
       }
     }
@@ -795,7 +819,7 @@ struct SettingsArchive: Codable, Equatable {
     try beforeWriting()
     apply(sections, to: defaults, domainName: domainName)
     if importsServices, let translateServices {
-      services.services = Self.merge(translateServices, into: services.services)
+      services.services = Self.mergeServices(translateServices, into: services.services)
       for (account, value) in unsealed { store(account, value) }
     }
     var outcome = Outcome(secrets: unsealed.count)
@@ -821,6 +845,20 @@ struct SettingsArchive: Codable, Equatable {
   static func merge<Item: Identifiable>(_ incoming: [Item], into current: [Item]) -> [Item] {
     let ids = Set(incoming.map(\.id))
     return incoming + current.filter { !ids.contains($0.id) }
+  }
+
+  /// 翻译服务照 merge 合并，只多一条（issue #35）：文件里那条没有附加要求（旧版本导出的文件）时，留着本机写的——
+  /// 那是用户自己写的字，不能导一个旧文件就无声没了
+  static func mergeServices(_ incoming: [TranslateService], into current: [TranslateService])
+    -> [TranslateService]
+  {
+    let local = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    let incoming = incoming.map { service in
+      var service = service
+      if service.extraPrompt == nil { service.extraPrompt = local[service.id]?.extraPrompt }
+      return service
+    }
+    return merge(incoming, into: current)
   }
 
   /// 文件里的翻译服务会把文字和密钥发到哪些自己填的地址（主机名，带端口的连端口）：AI 服务的地址、DeepL 的 DeepLX 地址；
@@ -879,7 +917,7 @@ struct SettingsArchive: Codable, Equatable {
   }
 
   /// 导入「设置」后哪些隐私保护会比现在弱（导入前橙字逐条说；没有就是空的）：不再过滤疑似密钥、剪贴板不记录的 App 变少、
-  /// 新打开复制即译。文件里没有的键按默认值算
+  /// 新打开复制即译、新打开抢先体验（产品体检 P1 评审）。文件里没有的键按默认值算
   func privacyLosses(comparedTo defaults: UserDefaults = .standard) -> [String] {
     guard preferences != nil else { return [] }
     var losses: [String] = []
@@ -911,6 +949,11 @@ struct SettingsArchive: Codable, Equatable {
     if incoming(emoji) as? Bool != false, !local(emoji) {
       losses.append(String(localized: "会自动下载挑的表情的动画"))
     }
+    // 抢先体验（产品体检 P1）：从关变开 = 会收到、装上还没正式发布的版本
+    let early = Prefs.updateEarlyAccess
+    if incoming(early) as? Bool == true, !defaults.bool(forKey: early) {
+      losses.append(String(localized: "会打开抢先体验"))
+    }
     return losses
   }
 
@@ -933,7 +976,8 @@ extension SettingsArchive.Clip {
     }
     self.init(
       text: text, note: item.note, favorite: item.favorite, snippet: item.isSnippet,
-      group: groups.first { $0.id == item.groupID }?.name, copiedAt: item.copiedAt)
+      group: groups.first { $0.id == item.groupID }?.name, copiedAt: item.copiedAt,
+      keyword: item.isSnippet ? item.keyword : nil)
   }
 }
 

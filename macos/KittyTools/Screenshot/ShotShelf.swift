@@ -1,10 +1,11 @@
 // CleanShot 式常驻缩略图（Whisker D8）：截图飞到右下角、角标弹完以后由这里接手，留在原地（同一个位置、同样的圆角阴影）。
 // 悬停时出 HUD 操作：中间「拷贝」「存储」两个胶囊和「改标注」圆钮（第四轮体检 X7：连到截图历史里那一条接着改，历史关着就
 // 对着这张图开标注、不回写），左上关闭、右下钉图（右上角是品牌粉角标），存过的左下「在访达中显示」；
-// 拖出去是一个 PNG 文件（拖进访达、邮件、聊天窗口），双击用默认 App 打开；触控板往右扫跟手，松手时扫得够远或够快就滑走、否则弹回；
-// 鼠标不在上面时 6 s 后自己滑走（移开后 2.5 s）。同一块屏上连截几张时往上叠，最多 3 张，更早的滑走。
-// 窗口是普通 NSPanel 实例（不当 key、不激活本 App；层级状态栏，之后的截图冻结帧会排除它），用完放回复用池
-// （挂过 NSHostingView 的窗口 close 后 AppKit 不释放，同 FlyCard）。减弱动态效果时不飞，直接在角落淡入、淡出。
+// 拖出去是一个文件（PNG，设置里选了存成 JPG 就是 JPG；拖进访达、邮件、聊天窗口），右键能「共享…」（产品体检 C5），双击用默认 App 打开；触控板往右扫跟手，松手时扫得够远或够快就滑走、否则弹回；
+// 鼠标不在上面时 6 s 后自己滑走（移开后 2.5 s；读屏开着时不自己走，第五轮体检 A3）。同一块屏上连截几张时往上叠，最多 3 张，
+// 更早的滑走。窗口是 HoverKeyPanel（不激活本 App；层级状态栏，之后的截图冻结帧会排除它）：指针在卡片上停够、最近没在别处
+// 打字时临时当 key 接 ⌘C 拷贝、⌘S 存储、Esc 关，移开就把键盘还回去（A3）。用完放回复用池（挂过 NSHostingView 的窗口 close 后 AppKit 不释放，
+// 同 FlyCard）。减弱动态效果时不飞，直接在角落淡入、淡出。
 // 卡片只留缩到卡片大小的图和复制 / 保存时编码好的 PNG（不再编码一遍，也不留整张解码的图：5K 一张 59 MB、长截图上百 MB），
 // 钉图时才解码；拖出用的临时 PNG 在主线程外写，卡片走的时候没拖过的就删掉（拖过的留到下次启动，第四轮体检 F2）。
 // 录屏（第 3 批，拍板 R11-a）的视频卡是同一种卡片的另一种内容（ShelfCard.Kind.video）：图是最后一帧（取不到就是 HUD 底色）、
@@ -28,7 +29,8 @@ final class ShotShelf {
   /// copy 回答放进剪贴板的是图像还是文件（nil = 没接上）
   var copy: (Data) async -> ScreenshotOutput.Copied? = { _ in nil }
   var save: (Data) async -> URL? = { _ in nil }
-  var pin: (CGImage, CGRect) -> Void = { _, _ in }
+  /// 钉图（图、位置、是不是透明圆角带阴影的窗口截图：是的话钉上去不套圆角和描边，N1）
+  var pin: (CGImage, CGRect, Bool) -> Void = { _, _, _ in }
   var copyFile: (URL) -> Void = { _ in }
   /// 「改标注」（X7，AppDelegate 给）：这张图、像素 / 点、记历史的那个任务（等它给出编号就接着改历史里那一条；没记成是 nil）
   var annotate: (CGImage, CGFloat, Task<UUID?, Never>?) -> Void = { _, _, _ in }
@@ -43,7 +45,7 @@ final class ShotShelf {
   var historyIsOn: () -> Bool = { true }
 
   private(set) var cards: [ShelfCard] = []
-  private var idle: [NSPanel] = []
+  private var idle: [HoverKeyPanel] = []
   /// 卡片四周给阴影留的边（窗口比卡片大这么多）
   static let margin: CGFloat = 24
   private static let gap: CGFloat = 10
@@ -76,12 +78,12 @@ final class ShotShelf {
   /// 接手一张截图：png 是复制 / 保存时编码好的，rect 是落地位置（屏幕坐标），source 是选区（钉图钉回那里）
   func add(
     _ image: CGImage, png: Data, scale: CGFloat, source: CGRect, at rect: CGRect,
-    badge: FlyCard.Badge, history: Task<UUID?, Never>? = nil
+    badge: FlyCard.Badge, history: Task<UUID?, Never>? = nil, window: Bool = false
   ) {
     insert(at: rect) { screen, panel in
       ShelfCard(
         image: image, png: png, scale: scale, source: source, rect: rect, badge: badge,
-        screen: screen, panel: panel, shelf: self, history: history)
+        screen: screen, panel: panel, shelf: self, history: history, window: window)
     }
   }
 
@@ -120,7 +122,7 @@ final class ShotShelf {
   /// 同一块屏上已有的往上挪给新的让位；超过 3 张的最早那张滑走（截图、录屏混着叠）
   private func insert(
     at rect: CGRect, fadesIn: Bool = Style.reduceMotion, popsIn: Bool = false,
-    _ make: (NSScreen?, NSPanel) -> ShelfCard
+    _ make: (NSScreen?, HoverKeyPanel) -> ShelfCard
   ) {
     let screen = NSScreen.screens.first { $0.frame.intersects(rect) }
     let neighbours = cards.filter { !$0.isLeaving && $0.screen == screen }
@@ -145,7 +147,7 @@ final class ShotShelf {
     card.slideOut { [weak self, weak card] in
       guard let self, let card else { return }
       cards.removeAll { $0 === card }
-      let panel = card.panel
+      guard let panel = card.panel as? HoverKeyPanel else { return }
       panel.close()
       // 下一轮再拆视图：别在它自己的 SwiftUI 任务里把它释放
       Task {
@@ -164,8 +166,8 @@ final class ShotShelf {
     }
   }
 
-  private static func makePanel() -> NSPanel {
-    let panel = NSPanel(
+  private static func makePanel() -> HoverKeyPanel {
+    let panel = HoverKeyPanel(
       contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
       defer: true)
     // 本 App 失活时不收（NSPanel 默认收；收回浮动便签后 NoteFloats.returnKeyboard 会 deactivate 一次）
@@ -216,11 +218,16 @@ final class ShotShelf {
   /// 右键菜单和 VoiceOver 自定义动作（同一份 menu）。
   /// edit / unpeg / forget 是晾衣绳（第十族，2026-10-26）用的：同一个动作全 App 一个名字，不各写一份
   enum Command {
-    case copy, gif, compress, save, pin, open, reveal, history, trash, close, edit, unpeg, forget
+    case copy, gif, compress, save, share, pin, open, trim, reveal, history, trash, close
+    case edit, unpeg, forget
 
     var title: String {
       switch self {
       case .copy: String(localized: "拷贝")
+      // 系统的共享面板（产品体检 C5，SharePicker）：同系统各 App 的「共享…」
+      case .share: String(localized: "共享…")
+      // 录屏固定用 QuickTime Player 打开来剪掉首尾（产品体检 N2）：系统自带 App 的名字照写
+      case .trim: String(localized: "用 QuickTime Player 修剪")
       case .gif: String(localized: "转成 GIF")
       case .compress: String(localized: "压缩")
       case .save: String(localized: "存储")
@@ -262,7 +269,23 @@ final class ShotShelf {
   @ObservationIgnored private(set) var rect: CGRect
   @ObservationIgnored var isLeaving = false
   var badge: FlyCard.Badge
-  var isHovered = false { didSet { isHovered ? timer?.cancel() : scheduleDismiss(after: 2.5) } }
+  /// 指针在不在卡片上：在就停掉自己滑走的计时、停够了接键盘（A3，HoverKeyPanel），移开 2.5 s 后滑走、还键盘
+  var isHovered = false {
+    didSet {
+      guard isHovered != oldValue else { return }
+      let keys = panel as? HoverKeyPanel
+      if isHovered {
+        timer?.cancel()
+        keys?.onKey = { [weak self] in self?.key($0) ?? false }
+        // 正在滑走的不拿（A3 评审 6）
+        keys?.allowsKeyboard = { [weak self] in self?.isLeaving == false }
+        keys?.pointer(inside: true)
+      } else {
+        keys?.pointer(inside: false)
+        scheduleDismiss(after: 2.5)
+      }
+    }
+  }
   /// 正在拷贝 / 保存（按钮转圈）
   var isBusy = false
   /// 拖出去用的文件：存过就是存的那个，否则是临时目录里编码好的 PNG
@@ -280,6 +303,8 @@ final class ShotShelf {
   @ObservationIgnored var popsIn = false
   /// 截图记进历史的那个任务（X7「改标注」等它的编号）；录屏、GIF 卡和没记的截图是 nil
   @ObservationIgnored private var history: Task<UUID?, Never>?
+  /// 透明圆角带阴影的窗口截图（N1）：钉图时不套圆角和描边
+  @ObservationIgnored private var isWindow = false
   /// 触控板横扫时跟手的偏移，和最近一次非零位移与它的时间（松手前还在快速往右 = 甩出去；停住再松手不算）
   @ObservationIgnored private var swipe: CGFloat = 0
   @ObservationIgnored private var lastSwipe: (delta: CGFloat, time: CFTimeInterval) = (0, 0)
@@ -287,10 +312,11 @@ final class ShotShelf {
   init(
     image: CGImage, png: Data? = nil, scale: CGFloat, source: CGRect, rect: CGRect,
     badge: FlyCard.Badge, screen: NSScreen?, panel: NSPanel, shelf: ShotShelf,
-    history: Task<UUID?, Never>? = nil
+    history: Task<UUID?, Never>? = nil, window: Bool = false
   ) {
     kind = .image
     self.history = history
+    isWindow = window
     self.png = png
     self.image = png == nil ? image : nil
     pixels = CGSize(width: image.width, height: image.height)
@@ -347,20 +373,27 @@ final class ShotShelf {
     return recording.medium.noun + Island.comma + ScreenRecorder.spoken(recording.seconds)
   }
 
-  /// 右键菜单（一节一组，节间分隔线）：截图「拷贝 / 存储 / 钉图 /（存过的）在访达中显示 / 在历史里看 ｜ 关闭」；
-  /// 录屏「拷贝 / 转成 GIF / 压缩 / 打开 / 在访达中显示 / 在历史里看 ｜ 移到废纸篓 ｜ 关闭」（压缩出来的那张没有「压缩」），
-  /// 录音、GIF 同录屏但没有「转成 GIF」「压缩」（已经存了，没有存储；不是图，没有钉图）。截图历史关着时没有「在历史里看」
+  /// 右键菜单（一节一组，节间分隔线）：截图「拷贝 / 存储 / 共享… / 改标注 / 钉图 /（存过的）在访达中显示 / 在历史里看 ｜ 关闭」；
+  /// 录屏「拷贝 / 共享… / 转成 GIF / 压缩 / 打开 / 用 QuickTime Player 修剪 / 在访达中显示 / 在历史里看 ｜ 移到废纸篓 ｜ 关闭」
+  /// （压缩出来的那张没有「压缩」），录音、GIF 同录屏但没有「转成 GIF」「压缩」「修剪」（已经存了，没有存储；不是图，没有钉图）。
+  /// 截图历史关着时没有「在历史里看」
   var menu: [[Command]] {
     let history: [Command] = shelf?.historyIsOn() == false ? [] : [.history]
     guard kind.file == nil else {
       var convert: [Command] = []
-      if case .video = kind { convert = canCompress ? [.gif, .compress] : [.gif] }
-      return [[.copy] + convert + [.open, .reveal] + history, [.trash], [.close]]
+      var trim: [Command] = []
+      if case .video = kind {
+        convert = canCompress ? [.gif, .compress] : [.gif]
+        trim = [.trim]
+      }
+      return [
+        [.copy, .share] + convert + [.open] + trim + [.reveal] + history, [.trash], [.close],
+      ]
     }
     let saved = if case .saved = badge { true } else { false }
     // 截图这个功能关掉之后还留在角落的：没有钉图、改标注（Feature）
     let pin: [Command] = Feature.screenshot.isOn ? [.edit, .pin] : []
-    return [[.copy, .save] + pin + (saved ? [.reveal] : []) + history, [.close]]
+    return [[.copy, .save, .share] + pin + (saved ? [.reveal] : []) + history, [.close]]
   }
 
   func perform(_ command: Command) {
@@ -369,8 +402,10 @@ final class ShotShelf {
     case .gif: convertToGIF()
     case .compress: compress()
     case .save: save()
+    case .share: share()
     case .pin: pin()
     case .open: open()
+    case .trim: trim()
     case .reveal: revealInFinder()
     case .history: shelf?.openHistory()
     case .trash: moveToTrash()
@@ -416,6 +451,7 @@ final class ShotShelf {
   /// 向右滑出屏幕（0.28 s easeIn）；减弱动态效果时原地淡出
   func slideOut(completion: @escaping @MainActor @Sendable () -> Void) {
     timer?.cancel()
+    (panel as? HoverKeyPanel)?.releaseKeyboard()
     export?.cancel()  // 卡片被关掉（关闭、横扫、被挤走）：GIF 不转了、不压了
     if let dragFile, !dragged { try? FileManager.default.removeItem(at: dragFile) }
     dragFile = nil
@@ -438,6 +474,16 @@ final class ShotShelf {
   // MARK: 操作
 
   func close() { shelf?.dismiss(self) }
+
+  /// 指针在卡片上时的按键（第五轮体检 A3）：⌘C 拷贝、⌘S 存储（截图才有）、Esc 关掉这张；别的键不认（返回 false，
+  /// 面板这时把键盘还回去）
+  func key(_ event: NSEvent) -> Bool {
+    guard let command = HoverKeyPanel.command(for: event),
+      command != .save || menu.joined().contains(.save)
+    else { return false }
+    perform(command)
+    return true
+  }
 
   func copyAgain() {
     guard !isBusy, let shelf else { return }
@@ -488,6 +534,30 @@ final class ShotShelf {
     }
   }
 
+  /// 共享…（产品体检 C5）：录屏 / 录音 / GIF 给那个文件；截图给存过的那个文件，没存过给拖出去的那份（还没写好就先写，
+  /// 写成什么格式跟设置，C6）——那份标成拖出去过，卡片走的时候不删（别的 App 可能过一会儿才读）。面板在点的地方出来
+  func share() {
+    let point = NSEvent.mouseLocation
+    var file = kind.file
+    if file == nil, case .saved(let url) = badge { file = url }
+    if let file {
+      guard exists(file) else { return }
+      return SharePicker.show([file], at: point)
+    }
+    Task {
+      if fileURL == nil { await writeDragFile() }
+      guard let fileURL else { return }
+      if fileURL == dragFile { dragged = true }
+      SharePicker.show([fileURL], at: point)
+    }
+  }
+
+  /// 用 QuickTime Player 修剪（产品体检 N2）：只有录屏
+  func trim() {
+    guard case .video(let url, _) = kind, exists(url) else { return }
+    VideoExport.trimInQuickTime(url)
+  }
+
   /// 存过的文件还在不在；被移走 / 删掉了用刘海说（访达、打开都会什么也不做）
   private func exists(_ url: URL) -> Bool {
     guard !FileManager.default.fileExists(atPath: url.path) else { return true }
@@ -518,7 +588,7 @@ final class ShotShelf {
     guard let full = fullImage else { return }
     let frame = PinBoard.restoredFrame(
       pixels: pixels, source: source, visible: screen?.visibleFrame ?? source)
-    shelf?.pin(full, frame)
+    shelf?.pin(full, frame, isWindow)
     close()
   }
 
@@ -582,10 +652,13 @@ final class ShotShelf {
     return png
   }
 
+  /// 拖出去的这份按设置存（存成 JPG、1 倍，产品体检 C6）；卡片手上留的照旧是原样的 PNG（钉图、改标注要它）
   private func writeDragFile() async {
     guard let png = await encoded() else { return }
-    let url = ScreenshotOutput.availableURL(in: ShotShelf.dragDirectory)
-    guard await Self.write(png, to: url) else { return }
+    let format = ScreenshotOutput.Format.current()
+    guard let data = await ScreenshotOutput.exporting(png, as: format) else { return }
+    let url = ScreenshotOutput.availableURL(in: ShotShelf.dragDirectory, ext: format.ext)
+    guard await Self.write(data, to: url) else { return }
     // 写的这一会儿存过了（拖存的那个文件）、或者卡片已经走了：这份没人用，删掉
     guard fileURL == nil, !isLeaving else {
       try? FileManager.default.removeItem(at: url)
@@ -607,8 +680,11 @@ final class ShotShelf {
     guard !isLeaving else { return }
     timer = Task { [weak self] in
       try? await Task.sleep(for: .seconds(seconds))
-      // 正在转 GIF / 压缩的不走（走了就取消了），做完再等 2.5 s
-      guard !Task.isCancelled, let self, !self.isHovered, self.export == nil else { return }
+      // 正在转 GIF / 压缩的不走（走了就取消了），做完再等 2.5 s。读屏开着时不自己走（A3，WCAG 2.2.1：读屏用户跟不上
+      // 6 秒的计时）：留到被新的挤走、或者自己关掉
+      guard !Task.isCancelled, let self, !self.isHovered, self.export == nil,
+        !NSWorkspace.shared.isVoiceOverEnabled
+      else { return }
       self.close()
     }
   }
@@ -940,7 +1016,8 @@ struct ShelfCardView: View {
   ) -> some View {
     Button(action: action) {
       let label = HStack(spacing: 6) {
-        Image(systemName: symbol)
+        // 只剩图标时按视觉重心摆（存储箭头往上 0.5，产品体检 V3）；和字排一行时跟着基线走
+        Image(systemName: symbol).offset(compact ? Style.opticalOffset(symbol, size: 12) : .zero)
         if !compact { Text(short ?? title) }
       }
       .font(.system(size: 12, weight: .medium))

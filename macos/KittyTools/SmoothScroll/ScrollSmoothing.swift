@@ -1,6 +1,8 @@
 // 平滑滚动（插件，2026-11-17，issue #14；拍板页 C1 C2，PLAN §10「平滑滚动」）的纯函数，单测锁住（SmoothScrollTests）。
 // 行为对标 Mos（CC BY-NC 4.0：只看行为、不拷代码），做法是通用的「目标 + 指数逼近」：
-// - 归不归它管（decide）：只管鼠标滚轮——一格一格的、不连续的事件；触控板、妙控鼠标（连续的、带滚动 / 惯性阶段的）原样放过。
+// - 归不归它管（decide）：平滑只管鼠标滚轮——一格一格的、不连续的事件；连续的、带滚动 / 惯性阶段的（触控板、妙控鼠标）不平滑。
+//   妙控鼠标（按发送设备认，ScrollTap.isMagicMouse）只照两个反向开关就地反过来，同一下从开始到惯性的每个事件都反（开始那个
+//   行数是 0、像素不是 0，2026-11-18 用户的妙控鼠标实测）；触控板原样放过。Mos 按「有阶段就是触控板」认，分不出妙控鼠标。
 //   停用的 App 在前台时整个不管（不平滑、不反向）。修饰键：⌥ 按着时不平滑（临时关掉）；⇧ 按着时改成左右滚（照样平滑）；
 //   ⌘ / ⌃ 按着时不平滑（缩放这类交给 App 和系统）。反向不看修饰键，照样反；⇧ 按着时拨的还是上下那个滚轮，跟着「上下反向」。
 //   平滑程度拉到 0 = 不平滑、只反向。
@@ -12,6 +14,7 @@
 // ponytail: 每行 40 点、一格至少一行是按浏览器内核的换算定的，没拿真鼠标量过系统给的行数（SmoothScrollProbeTests 的
 // record() 能量）；量出来不对就改 pointsPerLine 和 lines(_:)。
 
+import CoreGraphics
 import Foundation
 
 nonisolated enum ScrollSmoothing {
@@ -40,6 +43,8 @@ nonisolated enum ScrollSmoothing {
     var continuous = false
     /// 带滚动阶段 / 惯性阶段的（触控板的一下）
     var phased = false
+    /// 妙控鼠标发的（连续、带阶段，同触控板；按发送设备认）
+    var magicMouse = false
     /// 系统给的行数（含系统的加速，有小数；正 = 往上滚 / 往左滚，和 CGEvent 同号）：上下、左右
     var dy = 0.0
     var dx = 0.0
@@ -61,9 +66,14 @@ nonisolated enum ScrollSmoothing {
 
   /// excluded：前台 App 停用了平滑滚动（isExcluded）
   static func decide(_ wheel: Wheel, settings: Settings, excluded: Bool) -> Decision {
-    guard !wheel.continuous, !wheel.phased, !excluded, wheel.dx != 0 || wheel.dy != 0 else {
-      return .pass
+    guard !excluded else { return .pass }
+    if wheel.continuous || wheel.phased {
+      // 妙控鼠标本来就滑着滚：不平滑，只照开关反向（不看距离是不是 0：同一下的每个事件都反，开头才不会倒着动一个点）
+      let (flipY, flipX) = (settings.reverseVertical, settings.reverseHorizontal)
+      return wheel.magicMouse && (flipY || flipX)
+        ? .flip(vertical: flipY, horizontal: flipX) : .pass
     }
+    guard wheel.dx != 0 || wheel.dy != 0 else { return .pass }
     // 哪个轴要反：⇧ 按着时拨的还是上下那个滚轮（系统换没换到左右那一轴都一样），跟着「上下反向」
     let flipY = settings.reverseVertical && wheel.dy != 0
     let flipX =
@@ -77,6 +87,13 @@ nonisolated enum ScrollSmoothing {
     if wheel.shift, dx == 0 { (dx, dy) = (dy, 0) }
     let points = settings.pointsPerLine
     return .smooth(dx: dx * points, dy: dy * points, flipped: flipY || flipX)
+  }
+
+  /// 这一下不归平滑管（触控板、妙控鼠标、按着修饰键的、平滑程度 0、停用的 App 里的），又是连续的或真有距离：鼠标滑着的
+  /// 那一段先停下。触控板一碰就停；按着 ⌘ / ⌃ 缩放时剩下那截不接着滚（issue #37：不然一边缩放一边往下滚）
+  static func halts(_ wheel: Wheel, decision: Decision) -> Bool {
+    if case .smooth = decision { return false }
+    return wheel.continuous || wheel.phased || wheel.dx != 0 || wheel.dy != 0
   }
 
   /// 一格至少按一行算：系统的加速在慢慢拨时可能给不到一行
@@ -126,20 +143,41 @@ nonisolated enum ScrollSmoothing {
 
   // MARK: 滑
 
-  /// 正在滑的那一段：还没放出去的距离、整数像素的零头
+  /// 一格滚轮要去的地方：目标进程（ScrollTap 在会话层加了注解的那一点从滚轮上读；读不到是 0）和位置（全局坐标）
+  struct Target: Equatable, Sendable {
+    var pid: Int32 = 0
+    var location = CGPoint.zero
+
+    /// 离上一格挪开多远（点）算换了地方：一边拨一边手会带着鼠标晃几个点；挪到另一扇窗口、同一扇里的另一块（侧栏和正文、
+    /// 左右分屏）都远过它。光标下是哪扇窗口在这一点上读不到（字段 91 / 92 是 0，实测），只能按距离
+    static let moved = 40.0
+
+    func isSamePlace(as other: Target) -> Bool {
+      pid == other.pid
+        && hypot(location.x - other.location.x, location.y - other.location.y) <= Self.moved
+    }
+  }
+
+  /// 正在滑的那一段：还没放出去的距离、整数像素的零头、投给谁
   struct Motion: Equatable, Sendable {
     private(set) var remainingX = 0.0
     private(set) var remainingY = 0.0
     private var carryX = 0.0
     private var carryY = 0.0
+    /// 这一段投给谁（issue #50）：帧照最近那一格投过去，滑着时鼠标挪到别的窗口不跟着走
+    private(set) var target = Target()
 
     /// 两帧之间最多按多久算（线程被耽搁了一阵，不一下子跳过去）
     static let maxStep = 0.05
 
     var isIdle: Bool { remainingX == 0 && remainingY == 0 }
 
-    /// 再滚了一格：方向反了的话先把没滚完的扔掉（往下滑着时往上拨一格，马上往上走，不先把下面那截滚完）
-    mutating func add(dx: Double, dy: Double) {
+    /// 再滚了一格：换了地方（Target.isSamePlace）先把没滚完的扔掉——原来那截不跟着鼠标过去、新地方只滚新拨的这一格；
+    /// 方向反了的话也先扔掉（往下滑着时往上拨一格，马上往上走，不先把下面那截滚完）。帧投到最近这一格（同一个地方里手晃的
+    /// 那几个点跟着走）
+    mutating func add(dx: Double, dy: Double, to target: Target = .init()) {
+      if !target.isSamePlace(as: self.target) { self = Motion() }
+      self.target = target
       if dy != 0, remainingY != 0, (dy > 0) != (remainingY > 0) { (remainingY, carryY) = (0, 0) }
       if dx != 0, remainingX != 0, (dx > 0) != (remainingX > 0) { (remainingX, carryX) = (0, 0) }
       remainingX += dx

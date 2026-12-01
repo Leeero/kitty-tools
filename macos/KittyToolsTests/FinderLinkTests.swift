@@ -202,6 +202,8 @@ import UniformTypeIdentifiers
     #expect(parse("do=zip&key=K-123&file=/a/b.txt")?.action == .compress(.zip))
     #expect(parse("do=7z&key=K-123&file=/a/b.txt&file=/a/c")?.action == .compress(.sevenZip))
     #expect(parse("do=tgz&key=K-123&file=/a/b.txt&file=/a/c")?.action == .compress(.tarGz))
+    #expect(parse("do=compressmore&key=K-123&file=/a/b.txt")?.action == .compressWithOptions)
+    #expect(parse("do=compressmore&key=K-123") == nil)
     #expect(parse("do=ocr&key=K-123&file=/a/b.png")?.action == .copyImageText)
     #expect(parse("do=ocr&key=K-123") == nil)
     #expect(parse("do=tgz&key=K-123") == nil)
@@ -375,7 +377,8 @@ import UniformTypeIdentifiers
     let words = [
       "do", "key", "app", "file", "copy", "open", "new", "template", "mine", "suffix", "name",
       "move",
-      "copyto", "to", "choose", "cut", "paste", "alias", "zip", "7z", "tgz", "ocr", "extract",
+      "copyto", "to", "choose", "cut", "paste", "alias", "zip", "7z", "tgz", "compressmore", "ocr",
+      "extract",
       "finder", "auto", "items", "folder",
       "fixnames",
       "hiddenfiles", "hide", "ext", "on", "hash", "algo", "erase", "style", "shell", "stem",
@@ -417,5 +420,23 @@ import UniformTypeIdentifiers
     }
     #expect(block(app) != nil)
     #expect(block(app) == block(source))
+  }
+
+  /// 设置页那一行的三种样子（issue #54）：系统里打开着、访达也开着，扩展却没在跑 = 被拦下了；访达没开着看不出来，当没事
+  @Test func extensionStalledOnlyWhenFinderRunsWithoutIt() {
+    #expect(
+      FinderMenuTab.extensionState(elected: false, finderRunning: true, extensionRunning: false)
+        == .off)
+    #expect(
+      FinderMenuTab.extensionState(elected: true, finderRunning: true, extensionRunning: true)
+        == .on)
+    #expect(
+      FinderMenuTab.extensionState(elected: true, finderRunning: true, extensionRunning: false)
+        == .stalled)
+    #expect(
+      FinderMenuTab.extensionState(elected: true, finderRunning: false, extensionRunning: false)
+        == .on)
+    #expect(FinderMenuTab.extensionID.hasSuffix(".finder"))
+    #expect(FinderMenuTab.extensionPath.hasSuffix("/PlugIns/KittyToolsFinder.appex"))
   }
 }

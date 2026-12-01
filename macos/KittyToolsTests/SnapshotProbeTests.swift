@@ -144,6 +144,7 @@ struct SnapshotProbeTests {
     snippet.text = "您好 {cursor}，\n附件是本周的周报，请查收。"
     snippet.isSnippet = true
     snippet.note = "邮件开头"
+    snippet.keyword = ";hi"
     store.record(snippet)
     // 屏外渲染时 .task 来不及跑：先把行图标、透镜、放大卡要用的缩略图放进缓存
     for maxPixel in [72, 720, 2400] {
@@ -283,7 +284,26 @@ struct SnapshotProbeTests {
       // 编辑（没改动时「保存」置灰、不带格式的不提丢格式）、新建片段（顶上可选的名称，体检 C2）
       ("dialog-edit", { m in m.dialog = .edit(code.id) }),
       ("dialog-new-snippet", { m in m.dialog = .newSnippet }),
+      // 片段展开插件添加着（2026-11-22）：新建片段多一行关键词；已有片段的「关键词…」
+      (
+        "dialog-new-snippet-keyword",
+        { m in
+          m.keywordsOn = { true }
+          m.dialog = .newSnippet
+        }
+      ),
+      (
+        "dialog-keyword",
+        { m in
+          m.keywordsOn = { true }
+          if let item = m.store.items.first(where: { $0.keyword == ";hi" }) {
+            m.dialog = .keyword(item.id)
+          }
+        }
+      ),
       ("dialog-new-group", { m in m.dialog = .newGroup([link.id]) }),
+      // 清空普通历史的确认（issue #62）：「清空 ↩」键帽和按钮是危险色
+      ("dialog-clear", { m in m.dialog = .clearHistory }),
       // 片段填空（X20）：第 2 / 2 个空，下面有「上一个」；只有一个空时没有 1/1
       (
         "dialog-fill",
@@ -295,6 +315,14 @@ struct SnapshotProbeTests {
       ("toast-pinned", { m in m.toast = .message("已固定") }),
       // 含图片的多选 ⌘C 只写了第 1 条：警告，不带绿色对勾（体检 B3）
       ("toast-partial", { m in m.toast = .warning("只复制了第 1 条") }),
+      // 产品体检 D8：上次以来没记下来的复制（两种原因合成一句、带「设置…」）
+      (
+        "toast-skipped",
+        { m in
+          m.toast = .notice(
+            ClipboardPanelModel.skippedText(.init(sensitive: 1, tooLarge: 1)) ?? "", settings: true)
+        }
+      ),
       ("empty-search", { m in m.query = "zzzz" }),
       (
         "snippets-empty-search",
@@ -303,11 +331,21 @@ struct SnapshotProbeTests {
           m.query = "zzzz"
         }
       ),
+      // 空收藏夹（第五轮体检 U8）：说「这个收藏夹还是空的」、教怎么放进来，不给「清除搜索和筛选」
+      (
+        "empty-group",
+        { m in
+          if let empty = m.store.groups.first(where: { $0.name == "读书笔记" }) {
+            m.groupFilter = .group(empty.id)
+          }
+        }
+      ),
     ]
     for dark in [false, true] {
       for (name, configure) in states {
         model.reset()
         model.isRecordingPaused = false  // 不归 reset 管（App 级的开关）
+        model.keywordsOn = { false }  // 片段展开没添加：别的图和以前一样
         configure(model)
         try snapshot(
           ClipboardPanelView(model: model),
@@ -328,8 +366,8 @@ struct SnapshotProbeTests {
         model.visibleItems.last.map(model.select)
         RunLoop.main.run(until: .now.addingTimeInterval(0.8))
       }
-      // ⌘K 选到最后的「删除」（2026-10-07）：菜单画出来以后再选（选中变了才滚），整行滚进来（以前只滚出它上面的
-      // 分节线），图标和字是危险色
+      // ⌘K 选到最后一行（2026-10-07 是「删除」，issue #62 起是它下面一节的「清空普通历史…」）：菜单画出来以后再选
+      // （选中变了才滚），整行滚进来（以前只滚出它上面的分节线），图标和字是危险色
       model.reset()
       model.isRecordingPaused = false
       model.showsActions = true
@@ -350,6 +388,13 @@ struct SnapshotProbeTests {
         size: NSSize(
           width: ClipboardPanelView.width, height: ClipboardPanelView.height(for: model)),
         dark: dark, to: "\(out)/clip-update\(dark ? "-dark" : "").png")
+      // 这份 App 原地换不了（第五轮体检 E10）：底栏是「到发布页下载 x」
+      try snapshot(
+        ClipboardPanelView(model: model).environment(
+          try Self.pendingUpdate(obstacle: .notInstalled)),
+        size: NSSize(
+          width: ClipboardPanelView.width, height: ClipboardPanelView.height(for: model)),
+        dark: dark, to: "\(out)/clip-update-page\(dark ? "-dark" : "").png")
     }
     // 一行文本的透镜：行标题已经原样显示全的不画第二遍、只剩元信息行（很短的富文本；有搜索词时标题也不摘录、
     // 照样从头显示）；标题列放不下的一行字（≤ 60 字）还是给两行高的正文（上面的 lens-short 是正文只有一行的）。
@@ -389,7 +434,7 @@ struct SnapshotProbeTests {
           dark: dark, to: "\(out)/clip-\(name)\(dark ? "-dark" : "").png")
       }
     }
-    // 关掉透镜 = 纯列表（设置 › 剪贴板「显示透镜」）：在临时偏好域里关掉，不碰用户自己的设置
+    // 关掉透镜 = 纯列表（设置 › 剪贴板「选中时原地展开预览」）：在临时偏好域里关掉，不碰用户自己的设置
     let lensSuite = "kitty-snapshot-\(UUID().uuidString)"
     let noLens = try #require(UserDefaults(suiteName: lensSuite))
     defer { noLens.removePersistentDomain(forName: lensSuite) }
@@ -401,6 +446,8 @@ struct SnapshotProbeTests {
         width: ClipboardPanelView.width,
         height: ClipboardPanelView.height(for: model, showsLens: false)),
       dark: false, to: "\(out)/clip-no-lens.png")
+    // 图片行（设置「列表里直接显示图片」，默认开，2026-11-20）：常见比例的图，没选中 64 高、选中时图在原地长到 108
+    try await renderImageRows(out)
     // 增强对比度（体检 B53）：发丝线 1 pt（分组标题线、底栏顶线、竖线、透镜里的描边），深浅色各一张
     for dark in [false, true] {
       model.reset()
@@ -568,6 +615,10 @@ struct SnapshotProbeTests {
 
       // 授权按固定的「没给」画
       case .appShortcuts: AnyView(AppShortcutsTab(trusted: false))
+      // 没 start()：不列键盘、不碰系统的键位
+      case .keyRemapping: AnyView(KeyRemappingTab(remapping: KeyRemapping(rulesKey: "unused")))
+      // 系统的三指手势、触控板在不在按固定的画（图不跟着机器变）
+      case .trackpadGestures: AnyView(TrackpadGesturesTab(fixed: .init()))
       case .translate:
         AnyView(TranslateTab(services: services, history: history, speaker: speaker))
       case .hotkeys: AnyView(HotkeysTab(center: hotKeys))
@@ -605,13 +656,32 @@ struct SnapshotProbeTests {
       ("failed", .failed("检查更新失败：网络连接已中断。"), false, nil),
       // GitHub 限流（#12）：那一行只有一行宽，看话放不放得下
       ("failed-limited", .failed("检查更新失败：\(Updater.apiFailure(403))"), false, nil),
+      // 第五轮体检 E10：没从「应用程序」里打开（只给发布页，原因写全）、没有权限；上次没装上：磁盘满、签名没过
+      ("not-installed", .available(release), false, nil),
+      ("not-installed", .available(release), true, nil),
+      ("no-permission", .available(release), false, nil),
+      ("disk-full", .available(release), false, nil),
+      ("signature", .available(release), true, nil),
     ]
     navigation.page = .about
     for (name, state, dark, progress) in updateStates {
       // 下载中有「取消」（第四轮体检 E23），下完在装的没有
+      let obstacle: Updater.Obstacle? =
+        switch name {
+        case "not-installed": .notInstalled
+        case "no-permission": .noPermission
+        default: nil
+        }
+      let failure: Updater.Failure? =
+        switch name {
+        case "disk-full": .init(message: Updater.diskFullMessage, kind: .diskFull)
+        case "signature": .init(message: String(localized: "更新包的签名校验没通过"), kind: .other)
+        default: nil
+        }
       let updater = Updater(
         state: state, progress: progress, downloading: name == "downloading",
-        skipped: name == "skipped" ? release.version : nil, ready: name == "ready" ? release : nil)
+        skipped: name == "skipped" ? release.version : nil, ready: name == "ready" ? release : nil,
+        obstacle: obstacle, failure: failure)
       try snapshot(
         SettingsRoot(navigation: navigation) { page in
           page == .about ? AnyView(AboutTab(updater: updater)) : pages(page)
@@ -636,6 +706,8 @@ struct SnapshotProbeTests {
     shotPrefs.set(inbox.path, forKey: Prefs.screenshotSaveDirectory)
     shotPrefs.set(Prefs.ShotPlacement.clothesline.rawValue, forKey: Prefs.screenshotPlacement)
     shotPrefs.set("file", forKey: Prefs.screenshotCopyAs)
+    // 存成 JPG（产品体检 C6）：「截图拷贝为」那一档跟着叫「JPG 文件」，「高级…」最上面那一节开着一项
+    shotPrefs.set(true, forKey: Prefs.screenshotSavesJPEG)
     shotPrefs.set(false, forKey: Prefs.screenshotShowsHint)
     shotPrefs.set(Prefs.Loupe.loupe.rawValue, forKey: Prefs.screenshotLoupe)
     shotPrefs.set(60, forKey: Prefs.screenRecordFrameRate)
@@ -643,14 +715,37 @@ struct SnapshotProbeTests {
     shotPrefs.set(false, forKey: Prefs.screenRecordShowsCursor)
     shotPrefs.set(AudioRecorder.Source.both.rawValue, forKey: Prefs.audioRecordSource)
     shotPrefs.set(true, forKey: Prefs.audioRecordStartsImmediately)
+    // 设置改版（2026-11-18）：外面、「截图历史」子页（历史关着：晾衣绳那句带「去打开」）、「高级…」表单（520 × 480 定死）
+    shotPrefs.set(false, forKey: Prefs.shotHistory)
+    shotPrefs.set(true, forKey: Prefs.screenshotFindsElements)
+    let advanced = NSSize(width: 480, height: 480)
     for dark in [false, true] {
+      let suffix = dark ? "-dark" : ""
+      navigation.path = []
       try snapshot(
         ScreenshotTab(shots: nil).defaultAppStorage(shotPrefs).environment(navigation),
-        size: NSSize(width: 640, height: 1000),
-        dark: dark, to: "\(out)/settings-screenshot-custom\(dark ? "-dark" : "").png")
+        size: NSSize(width: 640, height: 900),
+        dark: dark, to: "\(out)/settings-screenshot-custom\(suffix).png")
+      navigation.path = [SettingsSubpage.screenshotHistory.route]
       try snapshot(
-        RecordTab().defaultAppStorage(shotPrefs), size: NSSize(width: 640, height: 860),
-        dark: dark, to: "\(out)/settings-record-custom\(dark ? "-dark" : "").png")
+        ScreenshotTab(shots: nil).defaultAppStorage(shotPrefs).environment(navigation),
+        size: NSSize(width: 640, height: 600),
+        dark: dark, to: "\(out)/settings-screenshot-history\(suffix).png")
+      navigation.path = []
+      try snapshot(
+        ScreenshotTab(shots: nil, drawsAdvanced: true).defaultAppStorage(shotPrefs)
+          .environment(navigation),
+        size: advanced, dark: dark, to: "\(out)/settings-screenshot-advanced\(suffix).png")
+      try snapshot(
+        RecordTab().defaultAppStorage(shotPrefs), size: NSSize(width: 640, height: 760),
+        dark: dark, to: "\(out)/settings-record-custom\(suffix).png")
+      try snapshot(
+        RecordTab(drawsAdvanced: true).defaultAppStorage(shotPrefs), size: advanced, dark: dark,
+        to: "\(out)/settings-record-advanced\(suffix).png")
+      try snapshot(
+        ClipboardTab(store: store, drawsAdvanced: true).defaultAppStorage(shotPrefs),
+        size: advanced,
+        dark: dark, to: "\(out)/settings-clipboard-advanced\(suffix).png")
     }
     // 录制页的默认样子：没选过文件夹、30 fps、倒数 3 秒，录音来源麦克风、「按快捷键后立即开始录音」关。空的临时偏好域
     let recordSuite = "kitty-snapshot-\(UUID().uuidString)"
@@ -658,7 +753,7 @@ struct SnapshotProbeTests {
     defer { recordPrefs.removePersistentDomain(forName: recordSuite) }
     for dark in [false, true] {
       try snapshot(
-        RecordTab().defaultAppStorage(recordPrefs), size: NSSize(width: 640, height: 860),
+        RecordTab().defaultAppStorage(recordPrefs), size: NSSize(width: 640, height: 760),
         dark: dark, to: "\(out)/settings-record-default\(dark ? "-dark" : "").png")
     }
     // 设置 › 刘海岛（PR #17）排过先后、关掉一个、不列提示；临时偏好域（功能关着的那几行变灰跟着本机的功能开关）
@@ -668,12 +763,61 @@ struct SnapshotProbeTests {
     islandPrefs.set("noteCapture\nscreenshot", forKey: Prefs.islandActionOrder)
     islandPrefs.set("recognizeText", forKey: Prefs.islandActionsOff)
     islandPrefs.set(true, forKey: Prefs.islandShowsHistory)
+    // 设置改版（S3）：外面一页、六个子页、「高级…」表单
+    let islandNavigation = SettingsNavigation(defaults: nil)
     for dark in [false, true] {
+      let suffix = dark ? "-dark" : ""
+      islandNavigation.path = []
       try snapshot(
-        IslandTab().defaultAppStorage(islandPrefs), size: NSSize(width: 640, height: 2200),
-        dark: dark, to: "\(out)/settings-island-custom\(dark ? "-dark" : "").png")
+        IslandTab().defaultAppStorage(islandPrefs).environment(islandNavigation),
+        size: NSSize(width: 640, height: 900), dark: dark,
+        to: "\(out)/settings-island-custom\(suffix).png")
+      for subpage in SettingsSubpage.allCases where subpage.page == .island {
+        islandNavigation.path = [subpage.route]
+        try snapshot(
+          IslandTab().defaultAppStorage(islandPrefs).environment(islandNavigation),
+          size: NSSize(width: 640, height: 820), dark: dark,
+          to: "\(out)/settings-\(subpage.rawValue.replacing(".", with: "-"))\(suffix).png")
+      }
+      islandNavigation.path = []
+      // 滚到底（「活动」那几行）、窗口最矮时（设置窗最矮 460，去掉工具栏约 410）：预览还看不看得见
+      try snapshot(
+        IslandTab().defaultAppStorage(islandPrefs).environment(islandNavigation),
+        size: NSSize(width: 640, height: 600), dark: dark,
+        to: "\(out)/settings-island-scrolled\(suffix).png"
+      ) { Self.scrollToBottom($0) }
+      try snapshot(
+        IslandTab().defaultAppStorage(islandPrefs).environment(islandNavigation),
+        size: NSSize(width: 640, height: 410), dark: dark,
+        to: "\(out)/settings-island-short\(suffix).png"
+      ) { Self.scrollToBottom($0) }
+      try snapshot(
+        IslandTab(drawsAdvanced: true).defaultAppStorage(islandPrefs),
+        size: NSSize(width: 480, height: 480), dark: dark,
+        to: "\(out)/settings-island-advanced\(suffix).png")
+      // 没有刘海屏：最上面一组是「打开刘海岛」的快捷键（产品体检 A4；键读宿主的设置，没有默认键）
+      try snapshot(
+        IslandTab(notch: false).defaultAppStorage(islandPrefs).environment(islandNavigation)
+          .environment(HotKeyCenter()),
+        size: NSSize(width: 640, height: 900), dark: dark,
+        to: "\(out)/settings-island-nonotch\(suffix).png")
     }
-    // 设置 › 通用「菜单栏」（第 9 批 M1 M2）：显示 + 彩色、隐藏（图标样式置灰），各出深色；临时偏好域，不动用户的菜单栏图标
+    // 「音量和亮度」打开了、拦截却接不住（第五轮体检 U6）：建不起来、这一版系统认不出那两个字段，各一行橙字。
+    // 状态是摆的（keyStatus），不建真的拦截；「没有辅助功能授权」那一行跟着本机测试宿主的真实授权
+    islandPrefs.set(true, forKey: Prefs.islandKeyLevels)
+    islandNavigation.path = [SettingsSubpage.islandLevels.route]
+    for (name, status, dark) in [
+      ("failed", MediaKeys.Status.failed, false), ("failed-dark", .failed, true),
+      ("unreadable", .unreadable, false),
+    ] {
+      try snapshot(
+        IslandTab(keyStatus: status).defaultAppStorage(islandPrefs).environment(islandNavigation),
+        size: NSSize(width: 640, height: 640), dark: dark,
+        to: "\(out)/settings-island-keys-\(name).png")
+    }
+    islandNavigation.path = []
+    // 设置 › 通用 › 高级…「菜单栏」（第 9 批 M1 M2；设置改版挪进「高级…」）：显示 + 彩色、隐藏（图标样式置灰），各出深色；
+    // 临时偏好域，不动用户的菜单栏图标
     let barSuite = "kitty-snapshot-\(UUID().uuidString)"
     let barPrefs = try #require(UserDefaults(suiteName: barSuite))
     defer { barPrefs.removePersistentDomain(forName: barSuite) }
@@ -682,22 +826,29 @@ struct SnapshotProbeTests {
       barPrefs.set(visible, forKey: Prefs.statusItemVisible)
       for dark in [false, true] {
         try snapshot(
-          GeneralTab().defaultAppStorage(barPrefs), size: NSSize(width: 640, height: 720),
-          dark: dark, to: "\(out)/settings-general-menubar-\(name)\(dark ? "-dark" : "").png")
+          GeneralTab(drawsAdvanced: true).defaultAppStorage(barPrefs),
+          size: NSSize(width: 480, height: 480), dark: dark,
+          to: "\(out)/settings-general-advanced-\(name)\(dark ? "-dark" : "").png")
       }
     }
-    // 设置 › 通用拉长看到底的「权限」组（录屏第 4 批加了麦克风一行，状态是本机真实的授权）和最后的「导出与导入」；临时偏好域
+    // 设置 › 通用 › 权限 / 备份与导出导入两个子页（设置改版；权限的状态是本机真实的授权）；临时偏好域
     let permissionSuite = "kitty-snapshot-\(UUID().uuidString)"
     let permissionPrefs = try #require(UserDefaults(suiteName: permissionSuite))
     defer { permissionPrefs.removePersistentDomain(forName: permissionSuite) }
+    let generalNavigation = SettingsNavigation(defaults: nil)
     for dark in [false, true] {
-      try snapshot(
-        GeneralTab(
-          transfer: SettingsTransfer(services: services, clipboard: store, history: history)
+      for subpage in [SettingsSubpage.generalPermissions, .generalBackup] {
+        generalNavigation.path = [subpage.route]
+        try snapshot(
+          GeneralTab(
+            transfer: SettingsTransfer(services: services, clipboard: store, history: history)
+          )
+          .defaultAppStorage(permissionPrefs).environment(generalNavigation),
+          size: NSSize(width: 640, height: 640), dark: dark,
+          to:
+            "\(out)/settings-\(subpage.rawValue.replacing(".", with: "-"))\(dark ? "-dark" : "").png"
         )
-        .defaultAppStorage(permissionPrefs),
-        size: NSSize(width: 640, height: 1200), dark: dark,
-        to: "\(out)/settings-general-permissions\(dark ? "-dark" : "").png")
+      }
     }
     try renderTransfer(out)
     // 菜单栏上的两种图标（浅色 / 深色菜单栏各一张，右边放大 5 倍）；彩色图的 @2x 位图另存原图
@@ -706,7 +857,11 @@ struct SnapshotProbeTests {
         StatusIconProbe(), size: NSSize(width: 260, height: 124), dark: dark,
         to: "\(out)/status-icons\(dark ? "-dark" : "").png")
     }
-    let colorRep = try #require(StatusItem.colorIcon.representations.last as? NSBitmapImageRep)
+    // 资源目录里的图不是位图表示：经 TIFF 转一遍，取 @2x 那张
+    let colorReps = NSBitmapImageRep.imageReps(
+      with: try #require(StatusItem.colorIcon.tiffRepresentation))
+    let colorRep = try #require(
+      colorReps.compactMap { $0 as? NSBitmapImageRep }.max { $0.pixelsWide < $1.pixelsWide })
     try #require(colorRep.representation(using: .png, properties: [:]))
       .write(to: URL(filePath: "\(out)/status-icon-color@2x.png"))
     // 最小窗口（contentMinSize 700 × 460）下的通用页：外观缩略图、强调色两排放得下
@@ -724,6 +879,15 @@ struct SnapshotProbeTests {
         to: "\(out)/settings-hotkeys-recording\(dark ? "-dark" : "").png")
     }
     hotKeys.recording = nil
+    // 功能页「快捷键 ›」点过来（产品体检 B5）：翻译那一节的节标题描一圈（focusedHotKeys 摆着，截图时不会被两秒后清掉）
+    navigation.focusedHotKeys = .translate
+    for dark in [false, true] {
+      try snapshot(
+        SettingsRoot(navigation: navigation, page: pages) { AnyView(EmptyView()) },
+        size: NSSize(width: 780, height: 900), dark: dark,
+        to: "\(out)/settings-hotkeys-focused\(dark ? "-dark" : "").png")
+    }
+    navigation.focusedHotKeys = nil
     // 剪贴板页拉长看到底：保留普通历史一行、默认粘贴为纯文本、排除的 App 列表（图标 + 名字，体检 A4 A5 A11）
     navigation.page = .clipboard
     for dark in [false, true] {
@@ -732,6 +896,24 @@ struct SnapshotProbeTests {
         size: NSSize(width: 780, height: 1500), dark: dark,
         to: "\(out)/settings-clipboard-full\(dark ? "-dark" : "").png")
     }
+    // 设置改版 S7：侧栏搜索时最上面「设置项」那一组（对上的行 + 下面一行写在哪一页）；选了一项之后那一行描一圈
+    // （highlighted 摆着，截图时不会被两秒后清掉）
+    navigation.page = .general
+    for dark in [false, true] {
+      try snapshot(
+        SettingsRoot(navigation: navigation, page: pages, query: "显示") { AnyView(EmptyView()) },
+        size: NSSize(width: 780, height: 600), dark: dark,
+        to: "\(out)/settings-search-items\(dark ? "-dark" : "").png")
+    }
+    navigation.page = .clipboard
+    navigation.highlighted = .clipboardPasteOnClick
+    for dark in [false, true] {
+      try snapshot(
+        SettingsRoot(navigation: navigation, page: pages) { AnyView(EmptyView()) },
+        size: NSSize(width: 780, height: 900), dark: dark,
+        to: "\(out)/settings-highlight\(dark ? "-dark" : "").png")
+    }
+    navigation.highlighted = nil
     // 侧栏选中是自绘的（SettingsWindow 文件头）：屏外窗口永远不是 key，上面那些都是后台的中性样子。这里用环境摆成
     // key，再把原生行强制成强调态（key 窗口里系统就这么标），看原生高亮确实没画、只剩自绘那块。
     // 跟随系统（本机「多色」= 品牌粉）和黄色（字换深色），深浅色各一张
@@ -768,19 +950,61 @@ struct SnapshotProbeTests {
         ]), forKey: Prefs.launcherWebSearchEngines)
     for dark in [false, true] {
       let suffix = dark ? "-dark" : ""
+      navigation.path = []
       try snapshot(
         TranslateTab(services: services, history: history, speaker: speaker)
           .environment(navigation),
-        size: NSSize(width: 590, height: 1720), dark: dark,
+        size: NSSize(width: 590, height: 1300), dark: dark,
         to: "\(out)/settings-translate-list\(suffix).png")
+      // 设置改版：两个子页、「高级…」表单
+      for subpage in [SettingsSubpage.translateLookup, .translateHistory] {
+        navigation.path = [subpage.route]
+        try snapshot(
+          TranslateTab(services: services, history: history, speaker: speaker)
+            .environment(navigation),
+          size: NSSize(width: 590, height: 700), dark: dark,
+          to: "\(out)/settings-\(subpage.rawValue.replacing(".", with: "-"))\(suffix).png")
+      }
+      navigation.path = []
+      try snapshot(
+        TranslateTab(services: services, history: history, speaker: speaker, drawsAdvanced: true)
+          .environment(navigation),
+        size: NSSize(width: 480, height: 480), dark: dark,
+        to: "\(out)/settings-translate-advanced\(suffix).png")
       try snapshot(
         TranslateServiceDetail(store: services, id: TranslateService.Kind.deepl.rawValue),
         size: NSSize(width: 590, height: 460), dark: dark,
         to: "\(out)/settings-translate-detail\(suffix).png")
+      // 大模型服务的「浮窗里的回答」（issue #35）：讲解打开、写了附加要求
+      var explaining = TranslateService.zhipu
+      explaining.explainsSentences = true
+      explaining.extraPrompt = "术语保留英文；每个词多给一个例句"
+      let explainStore = TranslateServiceStore(services: [explaining])
+      try snapshot(
+        TranslateServiceDetail(store: explainStore, id: explaining.id),
+        size: NSSize(width: 590, height: 720), dark: dark,
+        to: "\(out)/settings-translate-detail-explain\(suffix).png")
+      // 哔哩哔哩 Index（2026-11-27）：三段模型、没有密钥那一节
+      let index = TranslateService.builtin(.bilibili)
+      try snapshot(
+        TranslateServiceDetail(store: TranslateServiceStore(services: [index]), id: index.id),
+        size: NSSize(width: 590, height: 620), dark: dark,
+        to: "\(out)/settings-translate-detail-index\(suffix).png")
       try snapshot(
         LauncherTab().defaultAppStorage(engines).environment(navigation),
-        size: NSSize(width: 590, height: 2900),
+        size: NSSize(width: 590, height: 1500),
         dark: dark, to: "\(out)/settings-launcher-list\(suffix).png")
+      // 设置改版：脚本命令子页（没有脚本库：读不成的那几行不出）、「高级…」表单
+      navigation.path = [SettingsSubpage.launcherScripts.route]
+      try snapshot(
+        LauncherTab().defaultAppStorage(engines).environment(navigation),
+        size: NSSize(width: 590, height: 900), dark: dark,
+        to: "\(out)/settings-launcher-scripts-page\(suffix).png")
+      navigation.path = []
+      try snapshot(
+        LauncherTab(drawsAdvanced: true).defaultAppStorage(engines).environment(navigation),
+        size: NSSize(width: 480, height: 480), dark: dark,
+        to: "\(out)/settings-launcher-advanced\(suffix).png")
       // 推进去的那一页（2026-11-07 从启动器页挪进来）
       try snapshot(
         NavigationStack { WebSearchPage() }.defaultAppStorage(engines).environment(navigation),
@@ -868,15 +1092,32 @@ struct SnapshotProbeTests {
       GeneralTab().environment(\._colorSchemeContrast, .increased),
       size: NSSize(width: 640, height: 560), dark: true,
       to: "\(out)/settings-general-contrast-dark.png")
-    // 欢迎引导（N14）：第一屏（全部功能）、第二屏「授权」、第三屏「按一下试试」（两行已按过），各出深色
-    for (name, screen) in [
-      ("welcome", OnboardingView.Screen.welcome), ("permissions", .permissions), ("try", .tryIt),
+    // 通用页的「提示」那一组（产品体检 D4，从刘海岛 › 高级 挪来）：整页够高才露得出来
+    for dark in [false, true] {
+      try snapshot(
+        GeneralTab(), size: NSSize(width: 640, height: 900), dark: dark,
+        to: "\(out)/settings-general-notices\(dark ? "-dark" : "").png")
+    }
+    // 欢迎引导（N14）：第一屏（全部功能）、第二屏「授权」（新装那两项；勾了访达右键、睡眠关蓝牙时四项，产品体检 A3）、
+    // 第三屏「按一下试试」（两行已按过），各出深色
+    for (name, screen, permissions) in [
+      ("welcome", OnboardingView.Screen.welcome, [Permissions.Kind]?.none),
+      ("permissions", .permissions, [.accessibility, .screenRecording]),
+      (
+        "permissions-plugins", .permissions,
+        [.accessibility, .screenRecording, .bluetooth, .finderExtension]
+      ),
+      ("try", .tryIt, nil),
     ] {
       for dark in [false, true] {
+        // 高至少 520、放不下时跟着内容长（第五轮体检 U3④）：按内容量
+        let view = OnboardingView(
+          center: hotKeys, firstRun: true, screen: screen, tried: [.clipboard, .screenshot],
+          permissions: permissions)
+        let height = max(
+          OnboardingView.size.height, NSHostingView(rootView: view).fittingSize.height)
         try snapshot(
-          OnboardingView(
-            center: hotKeys, firstRun: true, screen: screen, tried: [.clipboard, .screenshot]),
-          size: OnboardingView.size, dark: dark,
+          view, size: NSSize(width: OnboardingView.size.width, height: height), dark: dark,
           to: "\(out)/onboarding-\(name)\(dark ? "-dark" : "").png")
       }
     }
@@ -1029,16 +1270,44 @@ struct SnapshotProbeTests {
       (
         "island-expanded-capsule",
         .init(
-          title: "需要「屏幕录制」授权", detail: "截图翻译要用，授权后可能要重新打开本 App", tone: .warning,
+          title: "需要「屏幕录制」授权", detail: "截图翻译要用", tone: .warning,
           symbol: "exclamationmark.triangle.fill", leading: .tone), .capsule(menuBar: 24),
-        ["打开系统设置"], true
+        ["重新打开本 App"], true
       ),
     ]
-    for (name, content, geometry, titles, expanded) in interactive {
+    // 识字慢、磁盘快满（2026-11-26）：系统清掉了编好的模型，挂着说明和「打开储存空间」，收着 / 悬停展开各一张
+    let rebuildNote = String(
+      localized: "磁盘快满了，系统清掉了编好的识字模型，正在重新准备，要等半分钟左右；腾出磁盘空间后就不用等")
+    let rebuilding = [false, true].map { expanded in
+      (
+        expanded ? "island-rebuilding-expanded" : "island-rebuilding",
+        Island.Content(
+          title: "正在准备识字模型…", detail: "\(rebuildNote) · 已等 \(12) 秒", tone: .progress,
+          symbol: "text.viewfinder", leading: .tone), notch, ["打开储存空间"], expanded
+      )
+    }
+    for (name, content, geometry, titles, expanded) in interactive + rebuilding {
       let island = Island(
         showing: content, geometry: geometry,
         actions: titles.map { Island.Action(Self.key($0)) {} },
         expanded: expanded)
+      try snapshot(
+        IslandView(island: island), size: geometry.windowSize, dark: false, to: "\(out)/\(name).png"
+      )
+    }
+    // 按「打开刘海岛」时键盘交给提示上的按钮（第五轮体检 A2）：展开成卡片，选中的按钮外面一圈强调色。主按钮（打开）在最右、
+    // 按 ← 选到它左边的「在访达中显示」；只有一个按钮的「撤销」选中主按钮；没有刘海的屏上同样
+    // （第几条 interactive：0 是「已删除 3 条 · 撤销」，2 是「已保存 · 在访达中显示 / 打开」）
+    let keyboard: [(String, Int, Int, Island.Geometry)] = [
+      ("island-keyboard-buttons", 2, 1, notch), ("island-keyboard-primary", 0, 0, notch),
+      ("island-keyboard-capsule", 2, 1, .capsule(menuBar: 24)),
+    ]
+    for (name, row, selection, geometry) in keyboard {
+      let (_, content, _, titles, _) = interactive[row]
+      let island = Island(
+        showing: content, geometry: geometry,
+        actions: titles.map { Island.Action(Self.key($0)) {} }, expanded: true,
+        buttonSelection: selection)
       try snapshot(
         IslandView(island: island), size: geometry.windowSize, dark: false, to: "\(out)/\(name).png"
       )
@@ -1066,7 +1335,7 @@ struct SnapshotProbeTests {
           leading: .tone), actions: [], at: .now.addingTimeInterval(-1500)),
       Island.Record(
         content: .init(
-          title: "需要「屏幕录制」授权", detail: "截图翻译要用，授权后可能要重新打开本 App", tone: .warning,
+          title: "需要「屏幕录制」授权", detail: "截图翻译要用", tone: .warning,
           symbol: "exclamationmark.triangle.fill", leading: .tone),
         actions: [.settings(for: .screenRecording)], at: .now.addingTimeInterval(-4000)),
     ]
@@ -1250,6 +1519,17 @@ struct SnapshotProbeTests {
         IslandView(island: island), size: notch.windowSize, dark: false,
         to: "\(out)/island-level-volume-options.png")
     }
+    // issue #64：到 100% 时旁边的百分比整个放得下（原来被截成「10…」）；音量、亮度，浅深都出
+    for (name, kind) in [("volume", Island.Level.Kind.volume), ("brightness", .brightness)] {
+      for dark in [false, true] {
+        let island = Island(showing: nil, geometry: notch)
+        island.levelPercent = true
+        island.showLevel(Island.Level(kind: kind, fraction: 1))
+        try snapshot(
+          IslandView(island: island), size: notch.windowSize, dark: dark,
+          to: "\(out)/island-level-full-\(name)\(dark ? "-dark" : "").png")
+      }
+    }
     for (name, level) in [
       ("island-level-volume", Island.Level(kind: .volume, fraction: 0.625)),
       ("island-level-muted", Island.Level(kind: .volume, fraction: 0.625, muted: true)),
@@ -1319,6 +1599,11 @@ struct SnapshotProbeTests {
       try snapshot(
         IslandView(island: island), size: capsule.windowSize, dark: false,
         to: "\(out)/island-level-capsule.png")
+      let full = Island(showing: nil, geometry: capsule)
+      full.showLevel(Island.Level(kind: .volume, fraction: 1))
+      try snapshot(
+        IslandView(island: full), size: capsule.windowSize, dark: false,
+        to: "\(out)/island-level-full-capsule.png")
       let device = Island(showing: nil, geometry: capsule)
       device.showLevel(
         Island.Level(kind: .device, fraction: 0.85, label: "AirPods Pro", glyph: "airpodspro"))
@@ -1441,6 +1726,15 @@ struct SnapshotProbeTests {
         .environment(\.colorScheme, .dark),
         size: NSSize(width: 340, height: 134), dark: true,
         to: "\(out)/island-media-card-volume.png")
+      // issue #64：音量 100%
+      try snapshot(
+        IslandMediaCard(
+          island: Island(showing: nil, geometry: notch), media: volume, stagedVolume: 1
+        )
+        .background(.black)
+        .environment(\.colorScheme, .dark),
+        size: NSSize(width: 340, height: 134), dark: true,
+        to: "\(out)/island-media-card-volume-full.png")
     }
     // 进度条正拖着（拖到 2:30）：细条变粗、露出圆点、左边的时间是拖到的位置。卡片单独垫黑底出一张
     if let scrubbing = media(playing: true, artwork: cover).media {
@@ -1514,6 +1808,19 @@ struct SnapshotProbeTests {
     try shot("status-screen-sign", presets[2], hint: true)
     try shot("status-screen-dim", presets[1], hint: true, held: 0.5)
     try shot("status-screen-dim-contrast", presets[1], hint: true, contrast: .increased)
+    // 不遮屏（issue #60）：胶囊面板本身那么大（展开、收着、按住到一半）；整块屏的样子看设置里的预览
+    for (name, hint, held) in [
+      ("expanded", true, 0.0), ("collapsed", false, 0.0), ("held", true, 0.5),
+    ] {
+      let screen = StatusScreen(
+        showing: presets[3], startedAt: startedAt, elapsed: 65, showsHint: hint, held: held)
+      try snapshot(
+        StatusScreenView(screen: screen), size: StatusScreen.clearSize, dark: false,
+        to: "\(out)/status-screen-clear-\(name).png")
+    }
+    try snapshot(
+      StatusPreview(preset: presets[3]).frame(width: 480), size: NSSize(width: 480, height: 300),
+      dark: false, to: "\(out)/status-screen-clear-preview.png")
     let custom = StatusPreset(
       id: "custom", title: "正在导出年度报告的全部视频素材，请不要合上盖子", detail: "预计下午四点半结束，有事打我手机；这台电脑不要断电、不要拔硬盘",
       symbol: "", style: .dim, power: .displayOn, autoEndMinutes: 0)
@@ -1558,6 +1865,14 @@ struct SnapshotProbeTests {
     try shot("status-screen-sign-countdown", timed, elapsed: 28)
     // 做着动画的会话里小字是图层版（Shell/Ticker.swift）：该和上面那张、和 status-screen-dim 的小字对得上
     try shot("status-screen-sign-countdown-animated", timed, animates: true, elapsed: 28)
+    // 关了「显示时间」（issue #61）：没有那一行小字，表情、标题、说明照样在正中；透出的底板跟着变矮
+    var quiet = timed
+    quiet.showsTime = false
+    try shot("status-screen-sign-no-time", quiet, hint: true, elapsed: 28)
+    try shot("status-screen-sign-no-time-animated", quiet, animates: true, elapsed: 28)
+    var quietBusy = presets[1]
+    quietBusy.showsTime = false
+    try shot("status-screen-dim-no-time", quietBusy, hint: true)
     // 退出密码的输入框（设了密码、按住满了之后，占着退出提示的位置）：4 位刚打开、6 位打了 2 位、8 位刚输错；熄屏样式上一张
     try shot("status-screen-passcode", presets[2], asking: Passcode("1234"))
     try shot("status-screen-passcode-typing", presets[1], asking: Passcode("123456", typed: 2))
@@ -1610,10 +1925,13 @@ struct SnapshotProbeTests {
     let list = [water, meeting, rent, call, nap] + Reminder.examples.dropFirst()
     let navigation = SettingsNavigation(defaults: nil)
     let hotKeys = HotKeyCenter()
-    func root(_ reminders: [Reminder]) -> some View {
+    // 刘海岛、状态屏插件都添加着（产品体检 P6：没添加的那几档灰着、行尾「添加」，另出 -noplugins 的图）
+    let added: Set<Feature> = [.reminders, .island, .statusScreen]
+    func root(_ reminders: [Reminder], plugins: Set<Feature> = added) -> some View {
       SettingsRoot(navigation: navigation) { page in
         page == .hotkeys
-          ? AnyView(HotkeysTab(center: hotKeys)) : AnyView(RemindersTab(fixed: reminders, now: now))
+          ? AnyView(HotkeysTab(center: hotKeys))
+          : AnyView(RemindersTab(fixed: reminders, now: now, plugins: plugins))
       } onboarding: {
         AnyView(EmptyView())
       }
@@ -1631,6 +1949,12 @@ struct SnapshotProbeTests {
     try snapshot(
       root(list), size: NSSize(width: 780, height: 1500), dark: false,
       to: "\(out)/reminders-settings-focus.png")
+    // 产品体检 D1 P6：刘海岛没添加——「专注模式开着时」菜单旁边一颗「添加刘海岛」；深色一张
+    for dark in [false, true] {
+      try snapshot(
+        root(list, plugins: [.reminders]), size: NSSize(width: 780, height: 1500), dark: dark,
+        to: "\(out)/reminders-settings-focus-noisland\(dark ? "-dark" : "").png")
+    }
     try snapshot(
       root(list), size: NSSize(width: 700, height: 460), dark: false,
       to: "\(out)/reminders-settings-min.png")
@@ -1641,9 +1965,38 @@ struct SnapshotProbeTests {
       ("interval-dark", "water", true),
     ] {
       try snapshot(
-        ReminderDetail(id: id, fixed: list, now: now), size: NSSize(width: 590, height: 1100),
-        dark: dark, to: "\(out)/reminders-detail-\(name).png")
+        ReminderDetail(id: id, fixed: list, now: now, plugins: added),
+        size: NSSize(width: 590, height: 1100), dark: dark,
+        to: "\(out)/reminders-detail-\(name).png")
     }
+    // 产品体检 P6：状态屏没添加——分段里没有「进入状态屏」，下面一行灰字 +「添加状态屏」；选着它的那条分段里照旧有
+    for (name, id, dark) in [
+      ("noplugin", "meeting", false), ("noplugin-dark", "meeting", true),
+      ("noplugin-status", "nap", false),
+    ] {
+      try snapshot(
+        ReminderDetail(id: id, fixed: list, now: now, plugins: [.reminders]),
+        size: NSSize(width: 590, height: 1100), dark: dark,
+        to: "\(out)/reminders-detail-\(name).png")
+    }
+    // 产品体检 C4：启动器认出的重复提醒推进来、还没存——预填好，页头右边「添加」；「+」›「新提醒」同样
+    if let draft = ReminderPhrase.repeating("每周五下午4点 交周报", now: now, calendar: calendar) {
+      let fresh = Reminder(id: "fresh", title: draft.title, schedule: draft.schedule)
+      for dark in [false, true] {
+        try snapshot(
+          ReminderDetail(id: "fresh", fixed: list, now: now, plugins: added, fresh: fresh),
+          size: NSSize(width: 590, height: 1100), dark: dark,
+          to: "\(out)/reminders-detail-fresh\(dark ? "-dark" : "").png")
+      }
+    }
+    // 跨过半夜的时段（第五轮体检 U10）：22:00–6:00，「到」下面一行「第二天」，页头是摘要、不报「比间隔还短」
+    let night = Reminder(
+      id: "night", title: "夜班喝水", symbol: "hot-beverage",
+      schedule: .init(
+        kind: .interval, time: 22 * 60, until: 6 * 60, days: Reminder.Schedule.workdays))
+    try snapshot(
+      ReminderDetail(id: "night", fixed: [night], now: now), size: NSSize(width: 590, height: 1100),
+      dark: false, to: "\(out)/reminders-detail-night.png")
     // 时间已经过了的一次性提醒：页头换成橙色说明
     var late = call
     late.schedule.date = now.addingTimeInterval(-600)
@@ -1695,6 +2048,21 @@ struct SnapshotProbeTests {
         capsule, false
       ),
       (
+        "merged-expanded",
+        ReminderCenter.notice(fired: [water, Reminder.examples[2]], missed: [])!,
+        buttons, capsule, true
+      ),
+      // 刘海屏上没有说明的：展开时只是底角从 24 变成 44（离两头的按钮、前导最近）
+      (
+        "merged-notch", ReminderCenter.notice(fired: [water, Reminder.examples[2]], missed: [])!,
+        buttons, notch, false
+      ),
+      (
+        "merged-notch-expanded",
+        ReminderCenter.notice(fired: [water, Reminder.examples[2]], missed: [])!, buttons, notch,
+        true
+      ),
+      (
         "missed", ReminderCenter.notice(fired: [], missed: [rent, call, nap])!, [buttons[0]], notch,
         false
       ),
@@ -1704,15 +2072,42 @@ struct SnapshotProbeTests {
       ),
     ]
     for (name, notice, titles, geometry, expanded) in cases {
+      // 和 Island.pin 换上来的一样：挂着直到处理
+      var content = Island.Content(
+        title: Self.key(notice.0), detail: notice.1.map(Self.key), tone: .info,
+        symbol: "alarm.fill", leading: .tone)
+      content.isPinned = true
       let island = Island(
-        showing: .init(
-          title: Self.key(notice.0), detail: notice.1.map(Self.key), tone: .info,
-          symbol: "alarm.fill", leading: .tone),
-        geometry: geometry, actions: titles.map { Island.Action(Self.key($0)) {} },
-        expanded: expanded)
+        showing: content, geometry: geometry,
+        actions: titles.map { Island.Action(Self.key($0)) {} }, expanded: expanded)
       try snapshot(
         IslandView(island: island), size: geometry.windowSize, dark: false,
         to: "\(out)/reminders-island-\(name).png")
+    }
+    // 刚弹出 vs 指针移上去展开（2026-11-18 用户反馈：悬停冒出来的「稍后」把「知道了」顶走、点错）：穿过按钮上半截
+    // （胶囊的底色、还没到字）的那一行像素两张图逐个相同——前导、标题、两个按钮在屏上一点不挪。有说明的（刘海屏）、
+    // 几条合成没说明的（胶囊、刘海屏）各一对
+    for (name, geometry) in [("one", notch), ("merged", capsule), ("merged-notch", notch)] {
+      let paths = ["", "-expanded"].map { "\(out)/reminders-island-\(name)\($0).png" }
+      guard paths.allSatisfy(FileManager.default.fileExists(atPath:)) else { continue }
+      let lines = try paths.map { path in
+        let bitmap = try #require(NSBitmapImageRep(data: Data(contentsOf: URL(filePath: path))))
+        let scale = CGFloat(bitmap.pixelsWide) / geometry.windowSize.width
+        let top: CGFloat = if case .notch(_, let height) = geometry { height } else { 2 }
+        let y = Int((top + 9) * scale)
+        return (0..<bitmap.pixelsWide).map {
+          bitmap.colorAt(x: $0, y: y)?.usingColorSpace(.deviceRGB)?.brightnessComponent ?? -1
+        }
+      }
+      // 只比黑色形体里面、两边各让开 3 pt：外面的阴影跟着形体变高本来就不一样，形体的弹簧截图时也还没完全停
+      // （边上差零点几个点；内容按最终尺寸排好，不跟着动）。胶囊是 0.92 的黑、透出背后的阴影，差 1 级亮度不算
+      let edge = Int(3 * CGFloat(lines[0].count) / geometry.windowSize.width)
+      let first = try #require(lines[0].firstIndex { $0 < 0.1 })
+      let last = try #require(lines[0].lastIndex { $0 < 0.1 })
+      let inside = (first + edge)...(last - edge)
+      let moved = inside.filter { abs(lines[0][$0] - lines[1][$0]) > 0.02 }
+      #expect(moved.isEmpty, "reminders-island-\(name)：悬停展开后第一行挪了（x = \(moved.prefix(5))）")
+      #expect(lines[0][inside].contains { $0 > 0.85 }, "那一行没穿过白底的主按钮")
     }
     // 全屏（第 2 批）：带表情和说明、20 秒倒数；几条合成一条、点了才收；进不去状态屏时的橙字和「去授权」；
     // 出现后那 1 秒按钮还没出来；小屏
@@ -1843,6 +2238,13 @@ struct SnapshotProbeTests {
         StatusPresetDetail(id: id, fixed: list), size: NSSize(width: 590, height: 940), dark: dark,
         to: "\(out)/settings-status-detail-\(name).png")
     }
+    // 关了「显示时间」的告示（issue #61）：页头摘要多一段「不显示时间」，开关关着，预览里没有那行小字
+    var quiet = StatusPreset.builtIn[2]
+    quiet.showsTime = false
+    try snapshot(
+      StatusPresetDetail(id: "back", fixed: [quiet] + list.filter { $0.id != "back" }),
+      size: NSSize(width: 590, height: 940), dark: false,
+      to: "\(out)/settings-status-detail-no-time.png")
     // 视觉对齐 E8：颜色很深的两个表情（开会、黑猫）当小图标时深色外观下垫浅底、浅色不垫——列表行、详情页页头和
     // 图标格子里选中的那一格
     var talk = meeting
@@ -1886,6 +2288,18 @@ struct SnapshotProbeTests {
     try snapshot(
       root(list), size: NSSize(width: 780, height: 1000), dark: false,
       to: "\(out)/settings-status-hotkeys.png")
+    // 新装时会吞字母、替用户空着的默认键（第五轮体检 E9）：那一行下面写为什么空着（录制框里照旧是 Dev 版现在的键）
+    let swallowed: [HotKeyAction: Character] = [.clipboard: "ç", .screenshot: "å"]
+    for dark in [false, true] {
+      try snapshot(
+        HotkeysTab(center: hotKeys) { action in
+          // 启动器那一行：新装时空着、后来换了布局不吞字母了的通用说明
+          if action == .launcher { return HotKeyAction.withheldNote }
+          guard let key = action.defaultHotKey, let letter = swallowed[action] else { return nil }
+          return HotKeyAction.withheldNote(key, letter: letter)
+        }, size: NSSize(width: 590, height: 420), dark: dark,
+        to: "\(out)/settings-hotkeys-withheld\(dark ? "-dark" : "").png")
+    }
     // 关于页拉高看全：品牌区接着更新日志
     for dark in [false, true] {
       try snapshot(
@@ -1897,17 +2311,7 @@ struct SnapshotProbeTests {
       try snapshot(
         AboutTab(), size: NSSize(width: 590, height: 420), dark: dark,
         to: "\(out)/settings-about-credits\(dark ? "-dark" : "").png"
-      ) { root in
-        @MainActor func scrollView(in view: NSView) -> NSScrollView? {
-          if let scroll = view as? NSScrollView { return scroll }
-          for subview in view.subviews {
-            if let found = scrollView(in: subview) { return found }
-          }
-          return nil
-        }
-        guard let scroll = scrollView(in: root), let document = scroll.documentView else { return }
-        document.scroll(NSPoint(x: 0, y: document.bounds.height - scroll.contentSize.height))
-      }
+      ) { Self.scrollToBottom($0) }
     }
   }
 
@@ -1928,7 +2332,7 @@ struct SnapshotProbeTests {
   /// 主界面（Shell/HomePanel.swift，2026-10-29 拍板）。单独一个测试函数，几秒：
   ///   -only-testing:'KittyToolsTests/SnapshotProbeTests/home()'
   /// 面板的大小取模型算出来的（和真面板一样）。出：全开浅 / 深色（键盘选中「截图」、鼠标停在「启动器」上；插件收在最后
-  /// 一节）、新装默认的四个功能（没有「插件」一节，多一行「1 个功能关着 · 管理…」）、只添加了一个插件（「插件」一节里一格）、
+  /// 一节）、新装默认的五个功能（没有「插件」一节；产品体检 A5 之前少录制、多一行「1 个功能关着 · 管理…」）、只添加了一个插件（「插件」一节里一格）、
   /// 在录屏、有钉图（深色；两个开关开着也不占格子）、没添加便签、关掉录制、增强对比度（选中描边、发丝线）、
   /// 有新版本（底栏左边「更新到 x」，Updater 从环境给）、别的 App 开着安全输入（issue #27，浅：知道是谁 + 关着的功能；深：不知道是谁）
   @Test(.enabled(if: directory != nil)) func home() throws {
@@ -1968,6 +2372,13 @@ struct SnapshotProbeTests {
     busy.features = all
     let busyModel = model(busy)
     try shot("home-busy-dark", HomeView(model: busyModel), busyModel, dark: true)
+    // 同步停了（第五轮体检 U1）：底栏「设置」前面一个橙色小圆点
+    for dark in [false, true] {
+      let trouble = HomeModel(
+        sections: Home.sections(state: state, keys: keys), syncTrouble: true)
+      try shot(
+        "home-sync-trouble\(dark ? "-dark" : "")", HomeView(model: trouble), trouble, dark: dark)
+    }
     var fewer = state
     fewer.features = all.subtracting([.notes, .record])
     let fewerModel = model(fewer, off: Home.offCount(enabled: fewer.features, available: all))
@@ -1992,6 +2403,127 @@ struct SnapshotProbeTests {
           page: Updater.releasesPage)))
     let update = model(state)
     try shot("home-update", HomeView(model: update).environment(updater), update)
+    // 这份 App 原地换不了（第五轮体检 E10）：底栏改成「到发布页下载 x」
+    let stuck = Updater(
+      state: .available(
+        .init(
+          version: "0.7.1", archive: URL(string: "https://example.com/Kitty.zip")!,
+          page: Updater.releasesPage)), obstacle: .notInstalled)
+    try shot("home-update-page", HomeView(model: update).environment(stuck), update)
+  }
+
+  /// 主界面自己挑、自己排（issue #60）：单色、藏掉几格 + 不分组 + 挪过先后、全藏光了，和 设置 › 通用 › 菜单栏 子页（临时偏好域：
+  /// 藏了两格、单色、挪过先后）。单独一个函数，改这块时只跑它：-only-testing:'KittyToolsTests/SnapshotProbeTests/homeLayout()'
+  @Test(.enabled(if: directory != nil)) func homeLayout() throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    Prefs.registerDefaults()
+    var state = LauncherItem.ActionState()
+    state.features = Set(Feature.allCases)
+    let keys: [HotKeyAction: String] = [
+      .clipboard: "⌥C", .launcher: "⌥Space", .selectionTranslate: "⌥D", .inputTranslate: "⌥T",
+      .screenshotTranslate: "⌥S", .screenshot: "⌥A", .screenshotLastRegion: "⌥X",
+      .recognizeText: "⌥O", .screenRecord: "⌥R", .noteCapture: "⌥N",
+    ]
+    func shot(_ name: String, _ layout: Home.Layout, dark: Bool = false) throws {
+      let sections = Home.sections(state: state, keys: keys, layout: layout)
+      let model = HomeModel(
+        sections: sections, iconStyle: layout.iconStyle,
+        emptied: sections.isEmpty && !layout.hidden.isEmpty)
+      try snapshot(HomeView(model: model), size: model.size, dark: dark, to: "\(out)/\(name).png")
+    }
+    for dark in [false, true] {
+      try shot("home-mono\(dark ? "-dark" : "")", Home.Layout(iconStyle: .mono), dark: dark)
+    }
+    let custom = Home.Layout(
+      order: ["clipboard", "screenshot", "recognizeText", "launcher"],
+      hidden: ["screenshotLastRegion", "delayedScreenshot", "translateReplace", "noteNew"],
+      grouped: false)
+    try shot("home-custom", custom)
+    var monoCustom = custom
+    monoCustom.iconStyle = .mono
+    try shot("home-custom-mono-dark", monoCustom, dark: true)
+    let everything = Set(Home.sections(state: state, keys: keys).flatMap(\.tiles).map(\.id))
+    try shot("home-emptied", Home.Layout(hidden: everything))
+    // 放进来的启动器命令（第 3 批）：单独一节「命令」，在插件前面
+    let commands = [
+      ("bundled:script-dark.sh", "切换深色模式", "circle.lefthalf.filled"),
+      ("bundled:script-uuid.sh", "UUID 生成器", "number.square"),
+      ("builtin:port", "查看端口占用", "network"),
+      ("builtin:ip", "IP 地址", "network"), ("system:lock", "锁定屏幕", "lock.fill"),
+    ].map {
+      Home.Tile(
+        target: .command($0.0), title: $0.1, symbol: $0.2, color: Style.Family.command, key: nil)
+    }
+    for dark in [false, true] {
+      let sections = Home.sections(state: state, keys: keys, commands: commands)
+      let model = HomeModel(sections: sections)
+      try snapshot(
+        HomeView(model: model), size: model.size, dark: dark,
+        to: "\(out)/home-commands\(dark ? "-dark" : "").png")
+    }
+
+    // 端口、IP 原地展开（第 4 批）：一行上了膛、一行没退出要强制、一行选中；IP 那一页
+    func entry(_ pid: Int32, _ path: String, memory: Int64) -> Processes.Entry {
+      Processes.Entry(pid: pid, memory: memory, path: path)
+    }
+    var docker = entry(812, "/Applications/Docker.app/Contents/MacOS/Docker", memory: 512_000_000)
+    docker.app = .init(path: "/Applications/Docker.app", name: "Docker")
+    let listeners = [
+      Processes.Listener(
+        entry: entry(41233, "/usr/local/bin/node", memory: 186_000_000), ports: [3000, 3001],
+        directory: "~/work/blog"),
+      Processes.Listener(entry: docker, ports: [5432, 6379], directory: nil),
+      Processes.Listener(
+        entry: entry(9921, "/usr/bin/python3", memory: 412_000_000), ports: [8000],
+        directory: "~/ml/api"),
+    ]
+    for dark in [false, true] {
+      let ports = HomeModel()
+      ports.detail = .ports
+      ports.apply(listeners)
+      ports.detailSelection = 0
+      ports.armed = 9921
+      ports.stubborn = [812]
+      try snapshot(
+        HomeView(model: ports), size: ports.size, dark: dark,
+        to: "\(out)/home-ports\(dark ? "-dark" : "").png")
+    }
+    let ip = HomeModel()
+    ip.detail = .ip
+    ip.addresses = [
+      .init(
+        id: "en0", title: "192.168.1.23", subtitle: "局域网 · Wi-Fi（en0）", payload: "192.168.1.23"),
+      .init(id: "utun4", title: "10.8.0.6", subtitle: "内网 · VPN（utun4）", payload: "10.8.0.6"),
+      .init(id: "public", title: "外网 IP", subtitle: "正在查询…", payload: nil),
+    ]
+    ip.detailNotice = "已复制"
+    try snapshot(HomeView(model: ip), size: ip.size, dark: false, to: "\(out)/home-ip.png")
+    let empty = HomeModel()
+    empty.detail = .ports
+    empty.loading = true
+    try snapshot(
+      HomeView(model: empty), size: empty.size, dark: true, to: "\(out)/home-ports-loading-dark.png"
+    )
+
+    let suite = "kitty-snapshot-\(UUID().uuidString)"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set("screenshotLastRegion\ndelayedScreenshot", forKey: Prefs.homeHidden)
+    prefs.set("launcher\nclipboard", forKey: Prefs.homeOrder)
+    prefs.set(Home.IconStyle.mono.rawValue, forKey: Prefs.homeIconStyle)
+    prefs.set("builtin:port\nsystem:lock", forKey: Prefs.homeCommands)
+    for dark in [false, true] {
+      try snapshot(
+        NavigationStack { MenuBarPage() }.defaultAppStorage(prefs),
+        size: NSSize(width: 640, height: 1400), dark: dark,
+        to: "\(out)/settings-menubar\(dark ? "-dark" : "").png")
+    }
+    prefs.set(false, forKey: Prefs.homeGrouped)
+    try snapshot(
+      NavigationStack { MenuBarPage() }.defaultAppStorage(prefs),
+      size: NSSize(width: 640, height: 1400), dark: false,
+      to: "\(out)/settings-menubar-ungrouped.png")
   }
 
   /// 选状态的面板（PLAN §10 第 4 批，Z13a Z14a）。单独一个测试函数：改这块面板时只跑它（十来秒）——
@@ -3114,24 +3646,37 @@ struct SnapshotProbeTests {
     }
     off.set(false, forKey: Prefs.notesDeckEnabled)
     let displays = ["内建视网膜显示器", "DELL U2720Q"]
-    let tabSize = NSSize(width: 640, height: 1320)
+    let tabSize = NSSize(width: 640, height: 1100)
+    // 设置改版：便签页外面一张（屏幕边缘是推进行），屏幕边缘的几张画子页
+    let deckNavigation = SettingsNavigation(defaults: nil)
     for dark in [false, true] {
       try snapshot(
-        NotesTab(openNotes: {}, displays: displays).defaultAppStorage(on), size: tabSize,
+        NotesTab(openNotes: {}, displays: displays).defaultAppStorage(on)
+          .environment(deckNavigation), size: NSSize(width: 640, height: 900),
+        dark: dark, to: "\(out)/notes-settings\(dark ? "-dark" : "").png")
+    }
+    deckNavigation.path = [SettingsSubpage.notesDeck.route]
+    for dark in [false, true] {
+      try snapshot(
+        NotesTab(openNotes: {}, displays: displays).defaultAppStorage(on)
+          .environment(deckNavigation), size: tabSize,
         dark: dark, to: "\(out)/notes-deck-settings\(dark ? "-dark" : "").png")
     }
     try snapshot(
-      NotesTab(openNotes: {}, displays: displays).defaultAppStorage(off), size: tabSize,
+      NotesTab(openNotes: {}, displays: displays).defaultAppStorage(off)
+        .environment(deckNavigation), size: tabSize,
       dark: false, to: "\(out)/notes-deck-settings-off.png")
     on.set(true, forKey: Prefs.notesDeckAlwaysFanned)
     on.set(true, forKey: Prefs.notesDeckOpensOnHover)
     on.set("chosen", forKey: Prefs.notesDeckDisplay)
     on.set(displays[1], forKey: Prefs.notesDeckChosenDisplay)
     try snapshot(
-      NotesTab(openNotes: {}, displays: displays).defaultAppStorage(on), size: tabSize,
+      NotesTab(openNotes: {}, displays: displays).defaultAppStorage(on)
+        .environment(deckNavigation), size: tabSize,
       dark: false, to: "\(out)/notes-deck-settings-always.png")
     try snapshot(
-      NotesTab(openNotes: {}, displays: ["内建视网膜显示器"]).defaultAppStorage(off),
+      NotesTab(openNotes: {}, displays: ["内建视网膜显示器"]).defaultAppStorage(off)
+        .environment(deckNavigation),
       size: tabSize, dark: false, to: "\(out)/notes-deck-settings-one-display.png")
 
     // 全部便签窗口：编辑区抽成了两边共用的（Notes/NoteFields.swift），样子不该变——和第 2 批的 notes-window-list.png 对
@@ -3319,9 +3864,12 @@ struct SnapshotProbeTests {
     let suite = "kitty-snapshot-notes-float-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
+    let deckNavigation = SettingsNavigation(defaults: nil)
+    deckNavigation.path = [SettingsSubpage.notesDeck.route]
     try snapshot(
-      NotesTab(openNotes: {}, displays: ["内建视网膜显示器"]).defaultAppStorage(defaults),
-      size: NSSize(width: 640, height: 1320), dark: false, to: "\(out)/notes-float-settings.png")
+      NotesTab(openNotes: {}, displays: ["内建视网膜显示器"]).defaultAppStorage(defaults)
+        .environment(deckNavigation),
+      size: NSSize(width: 640, height: 1100), dark: false, to: "\(out)/notes-float-settings.png")
   }
 
   private func renderTranslate(_ out: String) throws {
@@ -3344,6 +3892,8 @@ struct SnapshotProbeTests {
     // 读用户的服务列表来画，但传进去的一份不写回偏好（画的时候输入框会把绑定写一遍）
     let services = TranslateServiceStore(services: TranslateServiceStore().services)
     let coordinator = TranslateCoordinator(services: services, history: history)
+    // 历史 ⌘K 里的「记成便签」（产品体检 C7；App 里 AppDelegate 接上，这里只画）
+    coordinator.historyList.recordNote = { _ in }
     let speaker = Speaker()
     let zhipu = TranslateService.zhipu
     var gpt = TranslateService.newAI()
@@ -3416,12 +3966,34 @@ struct SnapshotProbeTests {
           ]
         }
       ),
+      // 讲解外文句子（issue #35）：开了讲解的服务出译文 + 重点词 + 句型（块级 Markdown），没开的照常只出译文
+      (
+        "translate-explain",
+        { c in
+          c.sourceText = "The committee has yet to decide whether the proposal is worth pursuing."
+          c.detected = .en
+          c.target = .zhHans
+          c.translatedSource = c.sourceText
+          c.cards = [
+            .init(
+              service: deepseek,
+              state: .done(
+                "委员会还没决定这项提议值不值得继续推进。\n\n**重点词汇**\n- have yet to do 还没有做（某事），比 haven't 书面\n"
+                  + "- proposal /prəˈpəʊzl/ n. 提议；方案\n- be worth doing 值得做\n"
+                  + "- pursue /pəˈsjuː/ v. 追求；继续进行——这里指把提议推进下去\n\n**句型**\n"
+                  + "whether 引导的从句作 decide 的宾语；has yet to decide 是现在完成时，表示到现在还没决定。")),
+            .init(service: zhipu, state: .done("委员会尚未决定该提案是否值得推进。")),
+          ]
+        }
+      ),
       // 划词没取到文字：占位换成说明（体检 A16）
       ("translate-missed-selection", { c in c.beginInput(missedSelection: true) }),
-      // 原文改过、还没重译：原文框右下角弹出「翻译 ↩」
+      // 原文改过、还没重译：原文框右下角弹出「翻译 ↩」；用户点进去改了字，原文框亮强调色焦点环（美化 V7——
+      // 别的状态都是呼出后没碰过的原文框：拿着焦点，但只是中性的框）
       (
         "translate-edited",
         { c in
+          c.sourceTouched = true
           c.sourceText = "SwiftUI provides views and controls."
           c.translatedSource = "SwiftUI provides views."
           c.detected = .en
@@ -3536,6 +4108,15 @@ struct SnapshotProbeTests {
         }
       ),
       ("translate-screenshot-empty", { c in c.showNotice("没有识别到文字，可以把选区框大一些再试") }),
+      // 只启用了词典类服务时翻一句话（第五轮体检 U8）：说「启用的服务只能查单词」，带「打开翻译设置」
+      (
+        "translate-dictionary-only",
+        { c in
+          c.sourceText = "This is a whole sentence, not a word."
+          c.translatedSource = c.sourceText
+          c.onlyDictionaries = true
+        }
+      ),
     ]
     for dark in [false, true] {
       for (name, configure) in states {
@@ -3620,6 +4201,27 @@ struct SnapshotProbeTests {
         TranslatePanelView(coordinator: coordinator, speaker: speaker).defaultAppStorage(fold),
         size: NSSize(width: 420, height: 360), dark: dark,
         to: "\(out)/translate-collapsed\(dark ? "-dark" : "").png")
+    }
+    // 只有一家启用、它出了服务类的错（产品体检 D2）：错误卡多一个「换一个免费服务」；另一个只有智谱的列表，不碰上面那份
+    let lone = TranslateCoordinator(
+      services: TranslateServiceStore(services: [zhipu]),
+      history: try HistoryStore(db: Database(path: ":memory:")))
+    lone.sourceText = "The shared free quota is busy right now."
+    lone.translatedSource = lone.sourceText
+    lone.detected = .en
+    lone.target = .zhHans
+    lone.cards = [
+      .init(
+        service: zhipu,
+        state: .failed(
+          TranslateError(
+            message: String(localized: Self.key("请求太频繁或额度已用完")), status: 429)))
+    ]
+    for dark in [false, true] {
+      try snapshot(
+        TranslatePanelView(coordinator: lone, speaker: speaker),
+        size: NSSize(width: 420, height: 300), dark: dark,
+        to: "\(out)/translate-free-fallback\(dark ? "-dark" : "").png")
     }
     // 复制即译开着（顶栏品牌粉状态胶囊）+ 固定（粉色图钉）：偏好放进临时的 suite，不碰 dev 版的真实设置
     let suiteName = "KittyToolsSnapshot.\(UUID().uuidString)"
@@ -3752,6 +4354,161 @@ struct SnapshotProbeTests {
     return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)!
   }
 
+  /// 剪贴板的图片行（设置「列表里直接显示图片」，2026-11-20）：一份只放图的历史，常见比例各一张（窗口截图 1600 × 1000、
+  /// 照片 4032 × 3024、手机截图 1179 × 2556、长截图 1179 × 6000、横幅 2400 × 480），夹两条文字。clip-images-*：
+  /// 没选中图片（都是 64 高的图片行）、选中一张（图在原地长到 108、透镜只剩元信息行）、选中手机截图（窄图在棋盘格里）、
+  /// 搜到图中文字、多选、只看图片、关掉开关（原来的 24 pt 小方块 + 透镜里的图）。偏好走临时偏好域，不读 Dev 版里改过的设置
+  private func renderImageRows(_ out: String) async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try ClipboardStore(
+      db: Database(path: ":memory:"), images: ImageStore(directory: dir))
+    func add(_ picture: CGImage, ago: Double, from source: (String, String), ocr: String? = nil)
+      throws
+    {
+      let png = try #require(
+        NSBitmapImageRep(cgImage: picture).representation(using: .png, properties: [:]))
+      var item = ClipItem(
+        kind: .image, sourceName: source.0, sourceBundleID: source.1,
+        copiedAt: Date.now.addingTimeInterval(-ago))
+      try png.write(to: store.images.url(for: item.id))
+      // 去重按 sha256：每张给不同的
+      item.image = .init(
+        width: picture.width, height: picture.height, byteCount: png.count,
+        sha256: item.id.uuidString)
+      item.ocrText = ocr
+      store.record(item)
+    }
+    func note(_ text: String, ago: Double) {
+      var item = ClipItem(
+        kind: .text, sourceName: "备忘录", sourceBundleID: "com.apple.Notes",
+        copiedAt: Date.now.addingTimeInterval(-ago))
+      item.text = text
+      store.record(item)
+    }
+    let weChat = ("微信", "com.tencent.xinWeChat")
+    note("会议纪要：周五发布 0.1.0 预发布版，负责人 yy", ago: 20)
+    try add(
+      Self.windowShot(1600, 1000, lines: ["Lens Bar", "透镜指令条"]), ago: 60, from: weChat,
+      ocr: "Lens Bar\n透镜指令条")
+    try add(Self.photo(4032, 3024, hue: 0.3), ago: 180, from: ("照片", "com.apple.Photos"))
+    note("下周三前把发票寄回财务", ago: 300)
+    try add(Self.photo(1179, 2556, hue: 0.6), ago: 480, from: weChat)
+    try add(
+      Self.windowShot(1179, 6000, lines: ["长截图", "Scrolling Capture"]), ago: 900,
+      from: ("Safari", "com.apple.Safari"))
+    try add(Self.photo(2400, 480, hue: 0.02), ago: 1200, from: ("预览", "com.apple.Preview"))
+    // 屏外渲染时 .task 来不及跑：先把图片行那一档、透镜那一档放进缓存（关掉开关那张要行图标档）
+    for item in store.items where item.kind == .image {
+      for maxPixel in [
+        ThumbnailView.rowPixel(for: item.image), ThumbnailView.lensPixel, ThumbnailView.iconPixel,
+      ] {
+        _ = await ThumbnailView.load(item.id, images: store.images, maxPixel: maxPixel)
+      }
+    }
+    let model = ClipboardPanelModel(store: store)
+    func pick(_ m: ClipboardPanelModel, _ match: (ClipItem) -> Bool) {
+      if let item = m.visibleItems.first(where: match) { m.select(item) }
+    }
+    let states: [(String, (ClipboardPanelModel) -> Void)] = [
+      ("", { m in pick(m) { $0.kind == .text } }),
+      ("-open", { m in pick(m) { $0.kind == .image } }),
+      ("-tall", { m in pick(m) { $0.image?.height == 2556 } }),
+      ("-search", { m in m.query = "透镜" }),
+      ("-multi", { m in m.multiSelection = Set(m.visibleItems.prefix(3).map(\.id)) }),
+      ("-filter", { m in m.kind = .image }),
+    ]
+    for (on, names) in [(true, states.map(\.0)), (false, ["", "-open"])] {
+      let suite = "kitty-snapshot-\(UUID().uuidString)"
+      let prefs = try #require(UserDefaults(suiteName: suite))
+      defer { prefs.removePersistentDomain(forName: suite) }
+      prefs.set(on, forKey: Prefs.clipboardImageRows)
+      for dark in on ? [false, true] : [false] {
+        for (name, configure) in states where names.contains(name) {
+          model.reset()
+          configure(model)
+          try snapshot(
+            ClipboardPanelView(model: model).defaultAppStorage(prefs),
+            size: NSSize(
+              width: ClipboardPanelView.width,
+              height: ClipboardPanelView.height(
+                for: model, showsLens: true, banner: false, imageRows: on)),
+            dark: dark, to: "\(out)/clip-images\(on ? "" : "-off")\(name)\(dark ? "-dark" : "").png"
+          )
+        }
+      }
+    }
+  }
+
+  /// 截图自检用的「窗口截图」：浅灰底、标题栏和三个圆点、左上角几行字，下面一块块色条铺满（长截图也像一页网页）
+  private static func windowShot(_ width: Int, _ height: Int, lines: [String]) throws -> CGImage {
+    let context = try #require(
+      CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let (w, h) = (CGFloat(width), CGFloat(height))
+    context.setFillColor(NSColor(white: 0.97, alpha: 1).cgColor)
+    context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    context.setFillColor(NSColor(white: 0.88, alpha: 1).cgColor)
+    context.fill(CGRect(x: 0, y: h - 64, width: w, height: 64))
+    for (index, color) in [NSColor.systemRed, .systemYellow, .systemGreen].enumerated() {
+      context.setFillColor(color.cgColor)
+      context.fillEllipse(in: CGRect(x: 28 + CGFloat(index) * 40, y: h - 46, width: 28, height: 28))
+    }
+    let text = try ScreenshotTests.render(lines)
+    context.draw(
+      text,
+      in: CGRect(
+        x: 40, y: h - 100 - CGFloat(text.height), width: CGFloat(text.width),
+        height: CGFloat(text.height)))
+    let colors: [NSColor] = [.systemBlue, .systemPink, .systemTeal, .systemOrange]
+    var y = h - 140 - CGFloat(text.height)
+    var index = 0
+    while y > 60 {
+      let block = CGRect(
+        x: 40, y: y - 120, width: (w - 80) * [1, 0.7, 0.85][index % 3], height: 120)
+      context.setFillColor(colors[index % colors.count].withAlphaComponent(0.25).cgColor)
+      context.addPath(CGPath(roundedRect: block, cornerWidth: 16, cornerHeight: 16, transform: nil))
+      context.fillPath()
+      y -= 160
+      index += 1
+    }
+    return try #require(context.makeImage())
+  }
+
+  /// 截图自检用的「照片」：两种颜色的斜向渐变 + 一个圆
+  private static func photo(_ width: Int, _ height: Int, hue: CGFloat) -> CGImage {
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    let context = CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    let colors = [
+      NSColor(hue: hue, saturation: 0.65, brightness: 0.9, alpha: 1).cgColor,
+      NSColor(
+        hue: (hue + 0.12).truncatingRemainder(dividingBy: 1), saturation: 0.7, brightness: 0.45,
+        alpha: 1
+      )
+      .cgColor,
+    ]
+    let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: [0, 1])!
+    context.drawLinearGradient(
+      gradient, start: .zero, end: CGPoint(x: width, y: height), options: [])
+    let side = CGFloat(min(width, height)) * 0.4
+    context.setFillColor(
+      NSColor(
+        hue: (hue + 0.5).truncatingRemainder(dividingBy: 1), saturation: 0.5, brightness: 1,
+        alpha: 0.85
+      )
+      .cgColor)
+    context.fillEllipse(
+      in: CGRect(
+        x: CGFloat(width) * 0.62 - side / 2, y: CGFloat(height) * 0.6 - side / 2, width: side,
+        height: side))
+    return context.makeImage()!
+  }
+
   private static func fakeFavicon(_ letter: String, _ color: NSColor) -> NSImage {
     NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
       color.setFill()
@@ -3768,7 +4525,8 @@ struct SnapshotProbeTests {
   }
 
   /// 启动器：空查询的收藏 + 常用（底栏种类 + 主动作 ↩ + 操作 ⌘K）、⌘K 动作菜单（App、网址）、搜索结果（中文名 / 拼音）、
-  /// 没有结果、cb / fy 那一行、选中的内置动作带全局快捷键键帽、中文输入法打的算式、底栏「已从常用中移除 · 撤销」；
+  /// 没有结果、cb / fy 那一行、选中的内置动作带全局快捷键键帽、中文输入法打的算式、底栏「已从常用中移除 · 撤销」、
+  /// Safari 书签没授权时第 2 行的授权提示（launcher-safari-access，产品体检 C2）；
   /// 文件搜索（结果、最近的文件、find 按住 ⌘、只输 1 个字母、文件的 ⌘K，结果是假的、不查 Spotlight）；深浅色
   private func renderLauncher(_ out: String) async throws {
     let usage = try LauncherUsage(db: Database(path: ":memory:"))
@@ -3832,11 +4590,45 @@ struct SnapshotProbeTests {
         size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
         to: "\(out)/launcher-notice-undo\(dark ? "-dark" : "").png")
       model.undoForget()
+      // 书签开着 Safari、没给完全磁盘访问权限（产品体检 C2）：结果第 2 行「允许读取 Safari 书签」，选中它看底栏的「授权」
+      model.safariStatus = { .needsAccess }
+      model.query = "linux"
+      model.selection = 1
+      try snapshot(
+        LauncherPanelView(model: model),
+        size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
+        to: "\(out)/launcher-safari-access\(dark ? "-dark" : "").png")
+      model.safariStatus = { nil }
+      model.showsSafariHint = false
+      // 在运行的 App 那一行的 ⌘K：退出、隐藏、强制退出（红）；按了强制退出之后上膛（副标题、底栏「确认强制退出」，产品体检 C1）
+      model.runningApp = { (path: $0, verbs: [.quit, .hide, .forcequit]) }
+      model.query = "huo"
+      model.showsActions = true
+      try snapshot(
+        LauncherPanelView(model: model),
+        size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
+        to: "\(out)/launcher-actions-running\(dark ? "-dark" : "").png")
+      if let force = model.actions.first(where: { $0.title == SystemCommands.Verb.forcequit.title })
+      {
+        model.run(force)
+      }
+      try snapshot(
+        LauncherPanelView(model: model),
+        size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
+        to: "\(out)/launcher-force-armed\(dark ? "-dark" : "").png")
+      model.armed = nil
+      model.runningApp = { _ in nil }
+      model.query = ""
       // 有新版本（2026-10-06）：底栏种类后面常驻「更新到 x」
       try snapshot(
         LauncherPanelView(model: model).environment(try Self.pendingUpdate()),
         size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
         to: "\(out)/launcher-update\(dark ? "-dark" : "").png")
+      try snapshot(
+        LauncherPanelView(model: model).environment(
+          try Self.pendingUpdate(obstacle: .notInstalled)),
+        size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
+        to: "\(out)/launcher-update-page\(dark ? "-dark" : "").png")
       // issue #2：关掉「空搜索框里列出常用」只列收藏；一个收藏都没有时只剩搜索框
       model.showsFrequent = { false }
       model.query = ""
@@ -3845,6 +4637,19 @@ struct SnapshotProbeTests {
         size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
         to: "\(out)/launcher-favorites-only\(dark ? "-dark" : "").png")
       model.showsFrequent = { true }
+      // 新装第一次呼出（产品体检 A2）：还没有使用记录，「常用」先列系统记的常用 App
+      let firstApps = apps.enumerated().map { index, app in
+        var app = app
+        app.systemUse = Double(apps.count - index)
+        return app
+      }
+      let first = LauncherModel(
+        usage: try LauncherUsage(db: Database(path: ":memory:")), apps: firstApps)
+      first.query = ""
+      try snapshot(
+        LauncherPanelView(model: first),
+        size: NSSize(width: 720, height: LauncherPanelView.height(for: first)), dark: dark,
+        to: "\(out)/launcher-first\(dark ? "-dark" : "").png")
       let bare = LauncherModel(usage: try LauncherUsage(db: Database(path: ":memory:")), apps: [])
       bare.query = ""
       try snapshot(
@@ -3878,6 +4683,11 @@ struct SnapshotProbeTests {
         ("launcher-files", "open 报告", found), ("launcher-files-recent", " ", recent),
         ("launcher-files-find", "find 报告", found), ("launcher-files-short", "open a", []),
         ("launcher-files-actions", "open 报告", found),
+        // 带词一个都没找到：「打开 Spotlight 设置」，副标题写搜了哪些地方（产品体检 B2）
+        ("launcher-files-none", "open 报告", []),
+        // 多选（拍板 3A）：勾了 3 个（行首勾选圆、勾中的品牌粉淡底、底栏「已选 3 个」「打开 3 个 ↩」）和勾着时的 ⌘K
+        ("launcher-files-multi", "open 报告", found),
+        ("launcher-files-multi-actions", "open 报告", found),
       ] {
         model.query = query
         // 最近的文件那张带上最后一行的授权提示
@@ -3887,8 +4697,13 @@ struct SnapshotProbeTests {
           model.showFiles(hits, for: request)
         }
         model.alternate = name == "launcher-files-find" ? .command : .none
+        if name.hasPrefix("launcher-files-multi") {
+          model.checked = [0, 2, 3].map { model.results[$0].id }
+          model.selection = 2
+        }
         // 文件的 ⌘K：快速查看、打开方式（默认的标「默认」）、移到废纸篓（体检 C7）
-        model.showsActions = name == "launcher-files-actions"
+        model.showsActions =
+          name == "launcher-files-actions" || name == "launcher-files-multi-actions"
         try snapshot(
           LauncherPanelView(model: model),
           size: NSSize(width: 720, height: LauncherPanelView.height(for: model)),
@@ -3926,6 +4741,32 @@ struct SnapshotProbeTests {
       }
     }
     model.alternate = .none
+    // 路径模式（2026-11-18）：临时目录里一个隐藏文件夹 .local（同反馈里的例子），列出里面的、按开头筛、⌘K
+    let shotRoot = FileManager.default.temporaryDirectory.appending(path: "kitty-shot-\(UUID())")
+      .resolvingSymlinksInPath()
+    defer { try? FileManager.default.removeItem(at: shotRoot) }
+    let local = shotRoot.appending(path: ".local")
+    for folder in ["bin", "lib", "share", "state"] {
+      try FileManager.default.createDirectory(
+        at: local.appending(path: folder), withIntermediateDirectories: true)
+    }
+    for file in ["README.md", "env.sh"] { try Data().write(to: local.appending(path: file)) }
+    for dark in [false, true] {
+      for (name, query) in [
+        ("launcher-path", local.path), ("launcher-path-filter", local.path + "/s"),
+        ("launcher-path-actions", local.path + "/"),
+      ] {
+        model.query = query
+        await model.pathLookup()
+        model.showsActions = name == "launcher-path-actions"
+        try snapshot(
+          LauncherPanelView(model: model),
+          size: NSSize(width: 720, height: LauncherPanelView.height(for: model)),
+          dark: dark,
+          to: "\(out)/\(name)\(dark ? "-dark" : "").png")
+      }
+    }
+    model.showsActions = false
     try await renderLauncherBatch6(out, usage: usage, apps: apps)
     try renderLauncherFollow(out)
   }
@@ -3943,8 +4784,9 @@ struct SnapshotProbeTests {
     let model = LauncherModel(
       usage: try LauncherUsage(db: Database(path: ":memory:")), apps: apps)
     model.boundHotKey = { $0.defaultHotKey }
-    // 没有搜索引擎：搜不到时没有网页搜索兜底行，列表整个换成「没有匹配」（reset 要的就是这个）
+    // 没有搜索引擎、关掉 open（不出「在文件里搜」，产品体检 B1）：搜不到时列表整个换成「没有匹配」（reset 要的就是这个）
     model.engines = { [] }
+    model.commandSettings = { .init(off: ["builtin:open"]) }
     func press(_ selector: Selector, times: Int) {
       for _ in 0..<times {
         _ = model.handleCommand(selector)
@@ -3998,6 +4840,13 @@ struct SnapshotProbeTests {
         .init(
           url: "https://developer.mozilla.org/en-US/docs/Web/CSS/grid",
           title: "grid - CSS: Cascading Style Sheets | MDN", visitedAt: .now - 86_400),
+        // 上百字的标题（第五轮体检 U9）：挤的是标题和副标题，行尾的类型标签不被压缩
+        .init(
+          url:
+            "https://github.com/swiftlang/swift-evolution/blob/main/proposals/0461-async-function-isolation.md",
+          title:
+            "swift-evolution/proposals/0461-async-function-isolation.md at main · swiftlang/swift-evolution · Run nonisolated async functions on the caller’s actor by default",
+          visitedAt: .now - 2 * 86_400),
       ])
     }
     // ip：Wi-Fi + 一块 VPN，开着代理时两家看到的外网地址不一样（文档用的保留地址，不是真的）
@@ -4097,6 +4946,142 @@ struct SnapshotProbeTests {
     }
   }
 
+  /// 截图圆角（2026-11-20 用户：悬停是圆角、单击选中后变直角；要圆角、图也要圆角、设置里能调）：假桌面上一扇圆角 16.5 的
+  /// 窗口，「截图圆角」调成 16 时悬停、单击选中、选中后悬停左上角（加粗的边和圆弧）、方向键挪过一点、悬停窗口里的元素、
+  /// 关着「窗口截图带阴影」时悬停、拖出来的选区（拖动中、选中），默认（直角，产品体检 A6）时拖出来的选区和悬停、单击窗口
+  /// （窗口照旧按它的圆角），和拷贝出去的那张图（调成 16，垫棋盘格看透明的角），
+  /// 图以 corner- 开头，几秒：-only-testing:'KittyToolsTests/SnapshotProbeTests/windowCorners()'
+  @Test(.enabled(if: directory != nil)) func windowCorners() async throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let size = NSSize(width: 600, height: 420)
+    let frame = CGRect(x: 90, y: 90, width: 400, height: 250)
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    let context = try #require(
+      CGContext(
+        data: nil, width: Int(size.width) * 2, height: Int(size.height) * 2, bitsPerComponent: 8,
+        bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.scaleBy(x: 2, y: 2)
+    // 壁纸 + 一扇圆角 16.5 的窗口（标题栏、几行字的灰条）
+    context.setFillColor(CGColor(srgbRed: 0.16, green: 0.42, blue: 0.47, alpha: 1))
+    context.fill(CGRect(origin: .zero, size: size))
+    context.addPath(
+      CGPath(roundedRect: frame, cornerWidth: 16.5, cornerHeight: 16.5, transform: nil))
+    context.setFillColor(CGColor(gray: 0.97, alpha: 1))
+    context.fillPath()
+    context.setFillColor(CGColor(gray: 0.82, alpha: 1))
+    for row in 0..<6 {
+      context.fill(
+        CGRect(x: frame.minX + 24, y: frame.maxY - 60 - CGFloat(row) * 28, width: 280, height: 10))
+    }
+    let desktop = try #require(context.makeImage())
+    let suite = "kitty-snapshot-corners-\(UUID().uuidString)"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let region = CGRect(x: 40, y: 40, width: 300, height: 160)
+    let states: [(String, Bool, (SelectionView) -> Void)] = [
+      ("corner-window-hover", true, { $0.mouse = CGPoint(x: 300, y: 160) }),
+      (
+        "corner-window-selected", true,
+        {
+          $0.clickedWindow = (7, frame, 0)
+          $0.select(frame)
+        }
+      ),
+      (
+        "corner-window-selected-corner", true,
+        {
+          $0.clickedWindow = (7, frame, 0)
+          $0.select(frame)
+          $0.mouse = CGPoint(x: frame.minX + 2, y: frame.maxY - 2)
+        }
+      ),
+      (
+        "corner-window-moved", true,
+        {
+          $0.clickedWindow = (7, frame, 0)
+          $0.select(frame.offsetBy(dx: 1, dy: 0))
+        }
+      ),
+      ("corner-element-hover", true, { $0.mouse = CGPoint(x: 200, y: 265) }),
+      ("corner-window-hover-off", false, { $0.mouse = CGPoint(x: 300, y: 160) }),
+      (
+        "corner-region-drag", true,
+        {
+          $0.selection = region
+          $0.mouse = CGPoint(x: region.maxX, y: region.minY)
+        }
+      ),
+      ("corner-region-selected", true, { $0.select(region) }),
+      ("corner-region-square", true, { $0.select(region) }),
+      ("corner-window-hover-square", true, { $0.mouse = CGPoint(x: 300, y: 160) }),
+      (
+        "corner-window-selected-square", true,
+        {
+          $0.clickedWindow = (7, frame, 0)
+          $0.select(frame)
+        }
+      ),
+    ]
+    for (name, shadow, configure) in states {
+      prefs.set(shadow, forKey: Prefs.screenshotWindowShadow)
+      prefs.set(
+        name.hasSuffix("square") ? Prefs.screenshotCornerRadiusDefault : 16,
+        forKey: Prefs.screenshotCornerRadius)
+      let session = SelectionSession(mode: .capture, lastRegion: .zero)
+      session.measureRadius = { _ in 16.5 }
+      session.findsElements = name.contains("element")
+      // 指针那一行（问元素给的是全局坐标）
+      session.findElements = { _, point in
+        .chain([
+          ElementFinder.Layer(
+            frame: CGRect(x: point.x - 100, y: point.y - 15, width: 300, height: 30), name: "文本")
+        ])
+      }
+      let view = SelectionView(
+        image: desktop, windows: [frame], owners: [[4242]], windowIDs: [7], session: session,
+        keepsColors: false, showsHint: false, loupe: .off)
+      view.styleDefaults = prefs
+      try renderLayers(
+        view, size: size, dark: false, configure: configure, to: "\(out)/\(name).png")
+    }
+    // 拷贝出去的那张：拖出来的选区按调成 16 的圆角裁成透明的角，垫在棋盘格上
+    prefs.set(16, forKey: Prefs.screenshotCornerRadius)
+    let session = SelectionSession(mode: .capture, lastRegion: .zero)
+    let view = SelectionView(
+      image: desktop, windows: [frame], session: session, keepsColors: false, showsHint: false,
+      loupe: .off)
+    view.styleDefaults = prefs
+    let window = NSWindow(
+      contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: size),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    view.select(region)
+    let outcome = await withCheckedContinuation { continuation in
+      session.continuation = continuation
+      view.output(.copy)
+      session.continuation?.resume(returning: nil)
+      session.continuation = nil
+    }
+    guard case .capture(let capture)? = outcome else { throw CocoaError(.featureUnsupported) }
+    let shot = capture.image
+    let board = try #require(
+      CGContext(
+        data: nil, width: shot.width, height: shot.height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    for row in 0..<(shot.height / 16 + 1) {
+      for column in 0..<(shot.width / 16 + 1) {
+        board.setFillColor(CGColor(gray: (row + column) % 2 == 0 ? 1 : 0.85, alpha: 1))
+        board.fill(CGRect(x: column * 16, y: row * 16, width: 16, height: 16))
+      }
+    }
+    board.draw(shot, in: CGRect(x: 0, y: 0, width: shot.width, height: shot.height))
+    let composed = try #require(board.makeImage())
+    let png = try #require(
+      NSBitmapImageRep(cgImage: composed).representation(using: .png, properties: [:]))
+    try png.write(to: URL(filePath: "\(out)/corner-output.png"))
+  }
   /// 框选遮罩：截图翻译的待选（整屏轻暗 + 提示）和拖动中（选区外变暗），截图的悬停窗口 + 放大镜、拖动中（尺寸）、
   /// 调整（手柄 + 工具栏，深浅色）。图层要在窗口里显示过才有内容，所以放进屏外窗口再 render
   private func renderSelection(_ out: String) throws {
@@ -4201,10 +5186,12 @@ struct SnapshotProbeTests {
       ),
     ]
     for (name, dark, configure) in capture {
+      // 悬停的窗口按它量出来的圆角画（cornerRadius(of:)；这里不问 ScreenCaptureKit）
+      let session = SelectionSession(mode: .capture, lastRegion: .zero)
+      session.measureRadius = { _ in WindowShot.defaultRadius }
       try renderLayers(
         SelectionView(
-          image: desktop, windows: windows,
-          session: SelectionSession(mode: .capture, lastRegion: .zero), showsHint: true,
+          image: desktop, windows: windows, windowIDs: [1, 2], session: session, showsHint: true,
           loupe: .full),
         size: NSSize(width: 600, height: 480), dark: dark, configure: configure,
         to: "\(out)/\(name).png")
@@ -4489,12 +5476,12 @@ struct SnapshotProbeTests {
   }
 
   /// 摆成「发现了新版本」的 Updater（面板底栏的「更新到 x」从环境里取它）
-  private static func pendingUpdate() throws -> Updater {
+  private static func pendingUpdate(obstacle: Updater.Obstacle? = nil) throws -> Updater {
     Updater(
       state: .available(
         .init(
           version: "0.4.0", archive: try #require(URL(string: "https://example.com/Kitty.zip")),
-          page: Updater.releasesPage)))
+          page: Updater.releasesPage)), obstacle: obstacle)
   }
 
   /// 设置 › 通用「导出与导入」的两张表单（2026-10-07）：导出（默认、勾了「包含密钥」露出密码框、一条片段和生词都没有时
@@ -4820,6 +5807,18 @@ struct SnapshotProbeTests {
       try snapshot(
         LaunchpadView(model: jiggle), size: size, dark: dark,
         to: "\(out)/launchpad-jiggle\(suffix).png")
+      // 顶上一排常用的（issue #44）：网格往下让一排；搜着时那一排淡掉、地方留着
+      let frequent = board()
+      frequent.frequent = [apps[8].ref, apps[1].ref, apps[9].ref, apps[5].ref, apps[0].ref]
+      try snapshot(
+        LaunchpadView(model: frequent), size: size, dark: dark,
+        to: "\(out)/launchpad-frequent\(suffix).png")
+      if !dark {
+        frequent.query = apps[0].name
+        try snapshot(
+          LaunchpadView(model: frequent), size: size, dark: dark,
+          to: "\(out)/launchpad-frequent-search.png")
+      }
       let drag = board()
       drag.beginDrag(
         tile: .app(apps[1].ref), appID: apps[1].ref.id, folder: nil,
@@ -4891,11 +5890,23 @@ struct SnapshotProbeTests {
     navigation.page = .launchpad
     try snapshot(
       SettingsRoot(navigation: navigation) { page in
-        page == .launchpad ? AnyView(LaunchpadTab()) : AnyView(EmptyView())
+        // 第一组「快捷键」的录制框（产品体检 A4）：键读的是宿主的设置（启动台没有默认键，多半是空的）
+        page == .launchpad
+          ? AnyView(LaunchpadTab().environment(HotKeyCenter())) : AnyView(EmptyView())
       } onboarding: {
         AnyView(EmptyView())
       },
       size: NSSize(width: 780, height: 1120), dark: false, to: "\(out)/launchpad-settings.png")
+    let name = "kitty-snapshot-launchpad-hidden-\(UUID().uuidString)"
+    let prefs = try #require(UserDefaults(suiteName: name))
+    defer { prefs.removePersistentDomain(forName: name) }
+    prefs.set([apps[1].id, apps[4].id].joined(separator: "\n"), forKey: Prefs.launchpadHiddenApps)
+    for dark in [false, true] {
+      try snapshot(
+        NavigationStack { LaunchpadHiddenPage(apps: Array(apps)) }.defaultAppStorage(prefs),
+        size: NSSize(width: 590, height: 720), dark: dark,
+        to: "\(out)/launchpad-hidden\(dark ? "-dark" : "").png")
+    }
   }
 
   /// 功能开关（Shell/Feature.swift，2026-10-21）：设置 › 通用最上面的「功能」一组（全开、关了剪贴板和翻译；浅 / 深），
@@ -4981,7 +5992,7 @@ struct SnapshotProbeTests {
       to: "\(out)/plugins-list-focused.png")
     navigation.focusedPlugin = nil
     func intro(_ plugin: Feature, _ granted: @escaping (Permissions.Kind) -> Bool?) -> some View {
-      NavigationStack { PluginIntroPage(plugin: plugin, granted: granted) }
+      NavigationStack { PluginIntroPage(plugin: plugin, granted: granted, stillPreview: true) }
         .environment(navigation).defaultAppStorage(prefs)
     }
     for dark in [false, true] {
@@ -4997,6 +6008,22 @@ struct SnapshotProbeTests {
       intro(.island) { $0 == .automation ? nil : $0 == .calendar },
       size: NSSize(width: 600, height: 900), dark: false,
       to: "\(out)/plugins-intro-island.png")
+    // 看得见的插件顶上一块小预览（产品体检 L4）：状态屏是缩小的「马上回来」告示
+    for dark in [false, true] {
+      try snapshot(
+        intro(.statusScreen) { _ in false }, size: NSSize(width: 600, height: 900), dark: dark,
+        to: "\(out)/plugins-intro-status\(dark ? "-dark" : "").png")
+    }
+    // 没有刘海屏的 Mac 上换一套说法，不说「点刘海」（产品体检 A4）
+    try snapshot(
+      NavigationStack {
+        PluginIntroPage(
+          plugin: .island, granted: { $0 == .automation ? nil : $0 == .calendar }, notch: false,
+          stillPreview: true)
+      }
+      .environment(navigation).defaultAppStorage(prefs),
+      size: NSSize(width: 600, height: 900), dark: false,
+      to: "\(out)/plugins-intro-island-nonotch.png")
     prefs.set(true, forKey: Feature.keepAwake.prefsKey)
     try snapshot(
       intro(.keepAwake) { _ in true }, size: NSSize(width: 600, height: 760), dark: false,
@@ -5058,12 +6085,174 @@ struct SnapshotProbeTests {
     prefs.set(80, forKey: Prefs.smoothScrollStrength)
     prefs.set(150, forKey: Prefs.smoothScrollSpeed)
     prefs.set(true, forKey: Prefs.smoothScrollReverseVertical)
+    for dark in [false, true] {
+      try snapshot(
+        SmoothScrollTab(
+          smoothScroll: scroll, authorized: true, others: ["另一个滚轮工具"], natural: false,
+          excluded: ["com.apple.TextEdit", "com.apple.Preview"]
+        ).defaultAppStorage(prefs),
+        size: NSSize(width: 640, height: 1100), dark: dark,
+        to: "\(out)/smooth-settings-any\(dark ? "-dark" : "").png")
+    }
+  }
+
+  /// 设置 › 触控板手势整页（插件，issue #59）：默认（四指轻点 = 剪贴板历史），系统的三指轻点查询、三指拖移都开着（橙字），浅 / 深；
+  /// 另绑了三指双击、左下角双击、一条已经没有了的脚本（菜单里写「现在用不了」），找不到触控板（最上面一行）；三指轻点发 ⌘W 只在
+  /// Safari 里、三指双击「发送快捷键」还没录、四指轻点调度中心、四指长按只在访达里（E3，trackpad-gestures-keys）；边缘滑动左边亮度、
+  /// 右边音量、上边切换 App、下边快进快退（E2），没有辅助功能授权（橙字 + 去授权）、授权有却钉不住指针（橙字），和「高级…」表单
+  /// （每步距离、触感、细调；上边、下边没有细调档变灰）。
+  /// 几秒，图以 trackpad-gestures- 开头：
+  /// -only-testing:'KittyToolsTests/SnapshotProbeTests/trackpadGestures()'。偏好读临时偏好域；系统设置、触控板在不在、授权传固定的
+  @Test(.enabled(if: directory != nil)) func trackpadGestures() throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    Prefs.registerDefaults()
+    let name = "kitty-snapshot-trackpad-\(UUID().uuidString)"
+    let prefs = try #require(UserDefaults(suiteName: name))
+    defer { prefs.removePersistentDomain(forName: name) }
+    prefs.set(true, forKey: Feature.trackpadGestures.prefsKey)
+    let conflicts = TrackpadGesturesTab.Fixed(
+      conflicts: .init(lookUp: true, drag: true, tapToClick: true))
+    for dark in [false, true] {
+      try snapshot(
+        TrackpadGesturesTab(fixed: conflicts).defaultAppStorage(prefs),
+        size: NSSize(width: 640, height: 1480), dark: dark,
+        to: "\(out)/trackpad-gestures\(dark ? "-dark" : "").png")
+    }
+    prefs.set(
+      "3.doubleTap=action:screenshot\n4.tap=action:clipboard\n5.hold=command:script:~/脚本/备份.sh\n"
+        + "bottomLeft.doubleTap=action:screenshot",
+      forKey: Prefs.trackpadGestureBindings)
+    for dark in [false, true] {
+      try snapshot(
+        TrackpadGesturesTab(fixed: .init(status: .noTrackpad)).defaultAppStorage(prefs),
+        size: NSSize(width: 640, height: 1480), dark: dark,
+        to: "\(out)/trackpad-gestures-any\(dark ? "-dark" : "").png")
+    }
+    // E3：发送快捷键（录好的、还没录的）、系统动作、只在某个 App 里（名字下面一行、右边换成那个 App 的图标）
+    let any = prefs.string(forKey: Prefs.trackpadGestureBindings) ?? ""
+    prefs.set(
+      "3.tap=app:com.apple.Safari;keys:13.256\n3.doubleTap=keys:\n4.tap=system:missionControl\n"
+        + "4.hold=app:com.apple.finder;action:clipboard", forKey: Prefs.trackpadGestureBindings)
+    for dark in [false, true] {
+      try snapshot(
+        TrackpadGesturesTab(fixed: .init()).defaultAppStorage(prefs),
+        size: NSSize(width: 640, height: 760), dark: dark,
+        to: "\(out)/trackpad-gestures-keys\(dark ? "-dark" : "").png")
+    }
+    prefs.set(any, forKey: Prefs.trackpadGestureBindings)
+    prefs.set(EdgeEffect.brightness.rawValue, forKey: FingerGesture.Edge.left.effectKey)
+    prefs.set(EdgeEffect.volume.rawValue, forKey: FingerGesture.Edge.right.effectKey)
+    prefs.set(EdgeEffect.switchApps.rawValue, forKey: FingerGesture.Edge.top.effectKey)
+    prefs.set(EdgeEffect.seek.rawValue, forKey: FingerGesture.Edge.bottom.effectKey)
+    prefs.set(0.08, forKey: FingerGesture.Edge.left.stepKey)
+    prefs.set(EdgeHaptics.strong.rawValue, forKey: FingerGesture.Edge.right.hapticsKey)
+    prefs.set(true, forKey: FingerGesture.Edge.left.fineKey)
+    for dark in [false, true] {
+      try snapshot(
+        TrackpadGesturesTab(fixed: .init(trusted: false)).defaultAppStorage(prefs),
+        size: NSSize(width: 640, height: 1800), dark: dark,
+        to: "\(out)/trackpad-gestures-edges\(dark ? "-dark" : "").png")
+      try snapshot(
+        TrackpadGesturesTab(fixed: .init(), drawsAdvanced: true).defaultAppStorage(prefs),
+        size: NSSize(width: 480, height: 480), dark: dark,
+        to: "\(out)/trackpad-gestures-advanced\(dark ? "-dark" : "").png")
+      try snapshot(
+        TrackpadGesturesTab(fixed: .init(), drawsAdvanced: true).defaultAppStorage(prefs),
+        size: NSSize(width: 480, height: 480), dark: dark,
+        to: "\(out)/trackpad-gestures-advanced-end\(dark ? "-dark" : "").png"
+      ) { Self.scrollToBottom($0) }
+    }
     try snapshot(
-      SmoothScrollTab(
-        smoothScroll: scroll, authorized: true, others: ["另一个滚轮工具"], natural: false,
-        excluded: ["com.apple.TextEdit", "com.apple.Preview"]
-      ).defaultAppStorage(prefs),
-      size: NSSize(width: 640, height: 1100), dark: false, to: "\(out)/smooth-settings-any.png")
+      TrackpadGesturesTab(fixed: .init(edgesFailed: true)).defaultAppStorage(prefs),
+      size: NSSize(width: 640, height: 1800), dark: false,
+      to: "\(out)/trackpad-gestures-edges-failed.png")
+  }
+
+  /// 边缘滑动「切换 App」的面板（触控板手势，issue #59 E2）：十二个 App 选中第七个（一排摆九个、选中的在中间）、
+  /// 三个 App（最窄的面板、名字放得下），浅 / 深。图标借系统自带的几个 App 的（只读图标，不碰它们）。
+  /// 几秒，图以 trackpad-switcher- 开头：-only-testing:'KittyToolsTests/SnapshotProbeTests/trackpadSwitcher()'
+  @Test(.enabled(if: directory != nil)) func trackpadSwitcher() throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let names = [
+      "Finder", "Safari", "Mail", "Notes", "Calendar", "Music", "Photos", "Preview", "TextEdit",
+      "Terminal", "Maps", "Messages",
+    ]
+    let icons = names.map { name in
+      let base = name == "Finder" ? "/System/Library/CoreServices" : "/System/Applications"
+      let utility = ["Terminal"].contains(name) ? "/Utilities" : ""
+      return NSWorkspace.shared.icon(forFile: "\(base)\(utility)/\(name).app")
+    }
+    func shot(_ name: String, count: Int, moves: Int) throws {
+      let apps = names.prefix(count).enumerated().map {
+        AppSwitch.App(
+          pid: pid_t($0.offset + 1), name: $0.element == "Safari" ? "Safari 浏览器" : $0.element)
+      }
+      var state = try #require(AppSwitch(apps: Array(apps), front: 1, device: 1))
+      state.move(moves)
+      let model = AppSwitcherModel()
+      model.show(state, slots: EdgeSlide.defaultSlots) { icons[Int($0) - 1] }
+      for dark in [false, true] {
+        try snapshot(
+          AppSwitcherView(model: model), size: model.size, dark: dark,
+          to: "\(out)/trackpad-switcher-\(name)\(dark ? "-dark" : "").png")
+      }
+    }
+    try shot("many", count: 12, moves: 6)
+    try shot("few", count: 3, moves: 1)
+  }
+
+  /// 设置 › 剪贴板「片段」一节（片段展开，2026-11-22；11-24 起不是插件）：开着、还没有关键词、没授权（浅 / 深）；授权了、
+  /// 三条关键词里两条重复、有 App 开着安全输入（橙字），浅 / 深；关着；「高级…」里不展开的 App。几秒，图以 snippet- 开头：
+  /// -only-testing:'KittyToolsTests/SnapshotProbeTests/snippetExpandSettings()'。偏好读临时偏好域；授权、安全输入传固定的
+  @Test(.enabled(if: directory != nil)) func snippetExpandSettings() throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    Prefs.registerDefaults()
+    let name = "kitty-snapshot-snippet-\(UUID().uuidString)"
+    let prefs = try #require(UserDefaults(suiteName: name))
+    defer { prefs.removePersistentDomain(forName: name) }
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let store = try ClipboardStore(
+      db: Database(path: ":memory:"), images: ImageStore(directory: dir))
+    func section(trusted: Bool, secure: HotKeyCenter.SecureInputBlock?) -> some View {
+      Form { SnippetExpandSection(store: store, trusted: trusted, secure: .some(secure)) }
+        .formStyle(.grouped)
+        .defaultAppStorage(prefs)
+    }
+    for dark in [false, true] {
+      try snapshot(
+        section(trusted: false, secure: nil), size: NSSize(width: 640, height: 400), dark: dark,
+        to: "\(out)/snippet-settings\(dark ? "-dark" : "").png")
+    }
+    for (text, note, keyword) in [
+      ("yy@example.com", "邮箱", ";mail"), ("祝好，\n{cursor}", "签名", ";sig"),
+      ("北京市海淀区…", nil, ";sig"),
+    ] {
+      store.saveSnippet(text)
+      if let id = store.items.first(where: { $0.text == text })?.id {
+        store.update([id]) {
+          $0.note = note
+          $0.keyword = keyword
+        }
+      }
+    }
+    for dark in [false, true] {
+      try snapshot(
+        section(trusted: true, secure: .init(holder: "终端", bundleID: "com.apple.Terminal")),
+        size: NSSize(width: 640, height: 500), dark: dark,
+        to: "\(out)/snippet-settings-any\(dark ? "-dark" : "").png")
+    }
+    prefs.set(false, forKey: Prefs.clipboardSnippetExpand)
+    try snapshot(
+      section(trusted: true, secure: nil), size: NSSize(width: 640, height: 300), dark: false,
+      to: "\(out)/snippet-settings-off.png")
+    try snapshot(
+      Form { SnippetExcludedSection() }.formStyle(.grouped).defaultAppStorage(prefs),
+      size: NSSize(width: 640, height: 500), dark: false, to: "\(out)/snippet-settings-excluded.png"
+    )
   }
 
   /// App 快捷键（插件，2026-11-17）：面板（访达那样的几张卡、两段式和 🌐 的键帽，浅 / 深；221 条要竖着滚；一条都没有、
@@ -5147,6 +6336,110 @@ struct SnapshotProbeTests {
       }
     }
     try shot("big", big, app: "Xcode")
+    // 2026-11-20 用户截图里那个：Claude 的 64 条（11-17 本机读到的真实菜单；英文菜单、窗口 › 移动与调整大小 13 条），
+    // 叠字、截断、碎卡都出在这份上
+    var claude = MenuReading()
+    var bars: [String] = []
+    for line in #"""
+    ⌘, Claude › Settings…
+    ⌘H Claude › Hide Claude
+    ⌥⌘H Claude › Hide Others
+    ⌘Q Claude › Quit Claude
+    ⌘N File › New Session
+    ⌘O File › Open File…
+    ⇧⌘O File › Open Folder…
+    ⇧⌘T File › Reopen Closed Session
+    ⌘W File › Close Session
+    ⇧⌘W File › Close Window
+    ⌥⇧⌘W File › Close All
+    ⌘Z Edit › Undo
+    ⇧⌘Z Edit › Redo
+    ⌘X Edit › Cut
+    ⌘C Edit › Copy
+    ⌘V Edit › Paste
+    ⌥⇧⌘V Edit › Paste and Match Style
+    ⌘A Edit › Select All
+    ⌘F Edit › Find › Find…
+    ⌘G Edit › Find › Find Next
+    ⇧⌘G Edit › Find › Find Previous
+    🎤 Edit › Start Dictation…
+    🌐E Edit › Emoji & Symbols
+    ⌘K View › Command Palette…
+    ⌘B View › Hide Sidebar
+    ⇧⌘D View › Show Changes
+    ⇧⌘B View › Show Browser
+    ⇧⌘F View › Show Files
+    ⌘J View › Show Terminal
+    ⌘; View › Show Side Chat
+    ⌘\ View › Close Pane
+    ⌃⌘\ View › Split View › New Session on the Right
+    ⌃⌘- View › Split View › New Session Below
+    ⌃] View › Split View › Focus Next Split View
+    ⌃[ View › Split View › Focus Previous Split View
+    ⌃⌘W View › Split View › Close Split View
+    ⌘0 View › Actual Size
+    ⌘+ View › Zoom In
+    ⌘- View › Zoom Out
+    ⌘R View › Reload
+    ⌃⌘F View › Enter Full Screen
+    ⌘[ Go › Back
+    ⌘] Go › Forward
+    ⇧⌘[ Go › Previous Session
+    ⇧⌘] Go › Next Session
+    ⇧⌘K Go › Search…
+    ⌘M Window › Minimize
+    ⌥⌘M Window › Minimize All
+    🌐⌃F Window › Fill
+    🌐⌃C Window › Center
+    🌐⌃← Window › Move & Resize › Left
+    🌐⌃→ Window › Move & Resize › Right
+    🌐⌃↑ Window › Move & Resize › Top
+    🌐⌃↓ Window › Move & Resize › Bottom
+    🌐⌃⇧← Window › Move & Resize › Left & Right
+    🌐⌃⌥⇧← Window › Move & Resize › Left & Quarters
+    🌐⌃⇧→ Window › Move & Resize › Right & Left
+    🌐⌃⌥⇧→ Window › Move & Resize › Right & Quarters
+    🌐⌃⇧↑ Window › Move & Resize › Top & Bottom
+    🌐⌃⌥⇧↑ Window › Move & Resize › Top & Quarters
+    🌐⌃⇧↓ Window › Move & Resize › Bottom & Top
+    🌐⌃⌥⇧↓ Window › Move & Resize › Bottom & Quarters
+    🌐⌃R Window › Move & Resize › Return to Previous Size
+    ⌘/ Help › Keyboard Shortcuts
+    """#.split(separator: "\n") {
+      let text = line.trimmingCharacters(in: .whitespaces)
+      guard let space = text.firstIndex(of: " ") else { continue }
+      let parts = text[text.index(after: space)...].components(separatedBy: " › ")
+      if !bars.contains(parts[0]) { bars.append(parts[0]) }
+      let bar = bars.firstIndex(of: parts[0])! + 1
+      let title = parts.last!
+      claude.shortcuts.append(
+        MenuShortcut(
+          menu: parts[0], path: Array(parts.dropFirst().dropLast()),
+          title: MenuShortcuts.cleaned(title), keys: String(text[..<space]),
+          location: [bar, claude.shortcuts.count { $0.menu == parts[0] }],
+          hasEllipsis: MenuShortcuts.endsWithEllipsis(title)))
+    }
+    let claudeIcon = NSWorkspace.shared.icon(for: .application)
+    for dark in [false, true] {
+      let model = AppShortcutsModel()
+      model.load(claude, name: "Claude", icon: claudeIcon, available: screen)
+      try snapshot(
+        AppShortcutsView(model: model), size: model.layout.size, dark: dark,
+        to: "\(out)/app-shortcuts-claude\(dark ? "-dark" : "").png")
+    }
+    // 点开「移动与调整大小」；按着 ⌘ 再按住 ⇧（只亮带 ⇧ 的）
+    let expanded = AppShortcutsModel()
+    expanded.load(claude, name: "Claude", icon: claudeIcon, available: screen)
+    expanded.expand()
+    try snapshot(
+      AppShortcutsView(model: expanded), size: expanded.layout.size, dark: false,
+      to: "\(out)/app-shortcuts-claude-expanded.png")
+    let shifted = AppShortcutsModel()
+    shifted.load(claude, name: "Claude", icon: claudeIcon, available: screen)
+    shifted.heldModifiers = ["⇧"]
+    try snapshot(
+      AppShortcutsView(model: shifted), size: shifted.layout.size, dark: true,
+      to: "\(out)/app-shortcuts-claude-shift.png")
     // 点了搜索框、留住之后：打了「废纸篓」，选中第一条；搜不到
     for (name, query) in [("search", "废纸篓"), ("search-none", "没有这个")] {
       let model = AppShortcutsModel()
@@ -5187,7 +6480,7 @@ struct SnapshotProbeTests {
       dark: false, to: "\(out)/app-shortcuts-settings-off.png")
   }
 
-  /// 设置 › 访达右键整页（「压缩时跳过」那一行的小字：填了一串、有一条写错了），推进去的「压缩时跳过」（空着、很多项带写错的，
+  /// 设置 › 访达右键整页（「压缩时跳过」那一行的小字：填了一串、有一条写错了；另一张「⌘X 剪切、⌘V 移动」开着、没授权），推进去的「压缩时跳过」（空着、很多项带写错的，
   /// 浅 / 深），「+」弹出的小框（空着、能加、带「/」、已经有了；屏外画不出 popover，单画里面那块）。几秒，图以 finder- 开头：
   /// -only-testing:'KittyToolsTests/SnapshotProbeTests/finderMenuSettings()'。偏好读临时偏好域
   @Test(.enabled(if: directory != nil)) func finderMenuSettings() throws {
@@ -5212,6 +6505,36 @@ struct SnapshotProbeTests {
       FinderMenuTab(extensionEnabled: true, finderAutomation: .denied, desktopInICloud: true)
         .defaultAppStorage(prefs),
       size: NSSize(width: 640, height: 560), dark: false, to: "\(out)/finder-settings-icloud.png")
+    // 打开了、访达却没把扩展跑起来（issue #54：那一行橙色 !、「去重新打开…」，页脚说怎么放行、能拷贝位置）+ 控制访达拒绝过
+    for dark in [false, true] {
+      try snapshot(
+        FinderMenuTab(
+          extensionEnabled: true, extensionStalled: true, finderAutomation: .denied,
+          desktopInICloud: false
+        )
+        .defaultAppStorage(prefs),
+        size: NSSize(width: 640, height: 640), dark: dark,
+        to: "\(out)/finder-settings-stalled\(dark ? "-dark" : "").png")
+    }
+    // 「在访达里用 ⌘X 剪切、⌘V 移动」开着、没有辅助功能授权（「整理文件」里一行橙字 +「打开系统设置」）
+    prefs.set(true, forKey: Prefs.finderMenuKeys)
+    try snapshot(
+      FinderMenuTab(
+        extensionEnabled: true, finderAutomation: .granted, desktopInICloud: false,
+        accessibilityTrusted: false
+      )
+      .defaultAppStorage(prefs),
+      size: NSSize(width: 640, height: 2400), dark: false, to: "\(out)/finder-settings-keys.png")
+    // 授权显示有、拦截却没建起来（橙字换成「关掉再打开」那句）
+    try snapshot(
+      FinderMenuTab(
+        extensionEnabled: true, finderAutomation: .granted, desktopInICloud: false,
+        accessibilityTrusted: true, keysFailed: { true }
+      )
+      .defaultAppStorage(prefs),
+      size: NSSize(width: 640, height: 2400), dark: false,
+      to: "\(out)/finder-settings-keys-failed.png")
+    prefs.removeObject(forKey: Prefs.finderMenuKeys)
     func page() -> some View { NavigationStack { CompressSkipPage() }.defaultAppStorage(prefs) }
     prefs.removeObject(forKey: Prefs.finderCompressSkip)
     for dark in [false, true] {
@@ -5238,6 +6561,93 @@ struct SnapshotProbeTests {
           size: NSSize(width: 300, height: 150),
           dark: dark, to: "\(out)/finder-skip-form-\(state)\(dark ? "-dark" : "").png")
       }
+    }
+    // 「压缩为 ▸ 其他格式和选项…」的小面板（格式扩充第 2 批）：选了几样、上次是 ZIP；只选了一样、上次是 TAR（级别变灰）。系统画的确认框，
+    // 屏外照同样的搭法画
+    let samples: [(String, [URL], CompressOptions.Choice)] = [
+      (
+        "many", [URL(filePath: "/a/照片"), URL(filePath: "/a/文稿"), URL(filePath: "/a/说明.txt")],
+        .init(format: .zip, level: .normal, separately: false)
+      ),
+      (
+        "tar", [URL(filePath: "/a/2026 年项目资料")],
+        .init(format: .tar, level: .small, separately: false)
+      ),
+      // 打开时是 ZIP（一行小字），再换成 TAR（最长的那句）：框是按最长的量的，不裁字（第 2 批评审）
+      ("switch", [URL(filePath: "/a/资料")], .init(format: .zip, level: .normal, separately: false)),
+      // DMG、带密码、勾着移到废纸篓（危险色）
+      (
+        "dmg", [URL(filePath: "/a/照片"), URL(filePath: "/a/文稿")],
+        .init(
+          format: .dmg, level: .small, separately: false, password: "secret",
+          trashOriginals: true)
+      ),
+    ]
+    for (state, items, start) in samples {
+      for dark in [false, true] {
+        let path = "\(out)/finder-compress-\(state)\(dark ? "-dark" : "").png"
+        guard Self.wants(path) else { continue }
+        let panel = CompressOptions.panel(for: items, start: start)
+        if state == "switch", let popup = panel.focus as? NSPopUpButton {
+          popup.selectItem(at: CompressOptions.formats.firstIndex(of: .tar) ?? 0)
+          _ = popup.sendAction(popup.action, to: popup.target)
+        }
+        panel.alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        panel.alert.layout()
+        let view = try #require(panel.alert.window.contentView)
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try #require(bitmap.representation(using: .png, properties: [:])).write(
+          to: URL(filePath: path))
+        withExtendedLifetime(panel.keep) {}
+      }
+    }
+  }
+
+  /// 设置里的悬停预览（设置改版 S10）：三个场景的关键几步，图以 settings-preview- 开头。截完图放哪三种（选区 / 落定），
+  /// 挤压弹开开 / 关（落定），刘海岛五个场景（有刘海、胶囊各一份），深色出几张。几秒：
+  /// -only-testing:'KittyToolsTests/SnapshotProbeTests/settingsPreview()'
+  @Test(.enabled(if: directory != nil)) func settingsPreview() throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let suite = "kitty-snapshot-preview-\(UUID().uuidString)"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let size = NSSize(width: 480, height: PreviewStage.height)
+    for choice in Prefs.ShotPlacement.allCases {
+      prefs.set(choice.rawValue, forKey: Prefs.screenshotPlacement)
+      for step in [0, 1] {
+        try snapshot(
+          PreviewStage(still: .placement, staged: (.placement, step)).defaultAppStorage(prefs),
+          size: size, dark: false,
+          to: "\(out)/settings-preview-placement-\(choice.rawValue)-\(step).png")
+      }
+    }
+    for on in [true, false] {
+      prefs.set(on, forKey: Prefs.panelSqueezeEntrance)
+      try snapshot(
+        PreviewStage(still: .squeeze, staged: (.squeeze, 1)).defaultAppStorage(prefs), size: size,
+        dark: false, to: "\(out)/settings-preview-squeeze-\(on ? "on" : "off").png")
+    }
+    let scenes: [(String, PreviewScene, Int)] = [
+      ("click-peek", .notchClick, 1), ("click", .notchClick, 2), ("hover", .hoverExpand, 2),
+      ("media", .nowPlaying, 1), ("calendar", .calendar, 1), ("volume", .levels, 1),
+    ]
+    for notch in [true, false] {
+      for (name, scene, step) in scenes {
+        try snapshot(
+          PreviewStage(still: scene, staged: (scene, step), notch: notch).defaultAppStorage(prefs),
+          size: size, dark: false,
+          to: "\(out)/settings-preview-island-\(notch ? "notch" : "capsule")-\(name).png")
+      }
+    }
+    for (name, scene, step) in [
+      ("placement", PreviewScene.placement, 1), ("click", .notchClick, 2),
+    ] {
+      try snapshot(
+        PreviewStage(still: scene, staged: (scene, step), notch: true).defaultAppStorage(prefs),
+        size: size, dark: true, to: "\(out)/settings-preview-\(name)-dark.png")
     }
   }
 
@@ -5393,13 +6803,60 @@ struct SnapshotProbeTests {
           $0.peers = [pc]
         }
       ),
+      // 服务器不认密码（第五轮体检 E1）：橙字 +「更新密码…」
+      (
+        "server-password",
+        {
+          $0.status = .stopped(.unauthorized)
+          $0.lastSync = now.addingTimeInterval(-3600)
+          $0.peers = [pc]
+        }
+      ),
     ]
     for (state, prepare) in servers {
-      for dark in state == "server-idle" ? [false, true] : [false] {
+      for dark in state == "server-idle" || state == "server-password" ? [false, true] : [false] {
         try snapshot(
           section(prepare), size: size, dark: dark,
           to: "\(out)/sync-\(state)\(dark ? "-dark" : "").png")
       }
+    }
+    // 「更新密码…」的表单（E1）
+    for dark in [false, true] {
+      try snapshot(
+        SyncPasswordForm(syncer: NoteSyncer(store: store, defaults: prefs)),
+        size: NSSize(width: 460, height: 300), dark: dark,
+        to: "\(out)/sync-server-password-form\(dark ? "-dark" : "").png")
+    }
+    // 连服务器时「停止同步…」的确认框（U2②）：SwiftUI 的确认框在 macOS 上是系统画的确认框，屏外照同样的字画一个
+    for dark in [false, true] {
+      let path = "\(out)/sync-server-stop\(dark ? "-dark" : "").png"
+      guard Self.wants(path) else { continue }
+      let alert = NSAlert()
+      alert.messageText = String(localized: SyncSection.stopTitle)
+      alert.informativeText = String(localized: SyncSection.stopMessage)
+      alert.addButton(withTitle: String(localized: "停止同步")).hasDestructiveAction = true
+      alert.addButton(withTitle: String(localized: "取消"))
+      alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+      alert.layout()
+      let view = try #require(alert.window.contentView)
+      view.layoutSubtreeIfNeeded()
+      let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+      view.cacheDisplay(in: view.bounds, to: bitmap)
+      try #require(bitmap.representation(using: .png, properties: [:])).write(
+        to: URL(filePath: path))
+    }
+    // http 连着（U2④）：服务器名后面橙字「未加密」；再加上「更新密码…」是这一行最挤的样子
+    prefs.set(
+      "http://192.168.1.20:5005/Kitty%20Tools%20%E5%90%8C%E6%AD%A5/", forKey: Prefs.syncServer)
+    for (state, problem) in [
+      ("server-http", nil), ("server-http-password", NoteSyncer.Problem.unauthorized),
+    ] {
+      try snapshot(
+        section {
+          $0.status = problem.map { .stopped($0) } ?? .idle
+          $0.lastSync = now.addingTimeInterval(-50)
+          $0.peers = [pc]
+        }, size: size, dark: false, to: "\(out)/sync-\(state).png")
     }
     prefs.removeObject(forKey: Prefs.syncServer)
     prefs.removeObject(forKey: Prefs.syncServerUser)
@@ -5419,14 +6876,16 @@ struct SnapshotProbeTests {
       }, size: size, dark: false, to: "\(out)/sync-upgraded.png")
     prefs.set([String](), forKey: Prefs.syncSkipped)
     prefs.removeObject(forKey: Prefs.syncNewKindsHint)
-    // 在通用页里的位置（导出与导入上面）、便签关着时
+    // 设置 › 通用 › 同步那一页（设置改版：从通用页里挪进子页）、便签关着时
     let general = NoteSyncer(store: store, defaults: prefs)
     general.status = .idle
     general.lastSync = now.addingTimeInterval(-120)
     general.peers = [air]
+    let generalNavigation = SettingsNavigation(defaults: nil)
+    generalNavigation.path = [SettingsSubpage.generalSync.route]
     try snapshot(
-      GeneralTab(sync: general).defaultAppStorage(prefs), size: NSSize(width: 640, height: 1500),
-      dark: false, to: "\(out)/sync-general.png")
+      GeneralTab(sync: general).defaultAppStorage(prefs).environment(generalNavigation),
+      size: NSSize(width: 640, height: 900), dark: false, to: "\(out)/sync-general.png")
     prefs.set(false, forKey: Feature.notes.prefsKey)
     try snapshot(
       section {
@@ -5918,6 +7377,85 @@ struct SnapshotProbeTests {
         size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
         to: "\(out)/launcher-app-aliases\(suffix).png")
     }
+  }
+
+  /// 第五轮体检第 8 批：设置 › 截图 › 高级里新加的两行（窗口截图带阴影、延时截图倒数，图以 settings-screenshot-batch8 开头）；
+  /// 启动器里搜到前台 App 的菜单项（假的「预览」菜单，不读真的菜单；图以 launcher-menu-items 开头）。英文截图里假菜单也是英文
+  /// （别的 App 的菜单跟系统语言）
+  @Test(.enabled(if: directory != nil)) func batch8() async throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    Prefs.registerDefaults()
+    let suite = "kitty-snapshot-batch8-\(UUID().uuidString)"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(10, forKey: Prefs.screenshotDelay)
+    let navigation = SettingsNavigation(defaults: nil)
+    let english = InterfaceLanguage.isEnglish
+    let preview = "/System/Applications/Preview.app"
+    func item(_ menu: String, _ path: [String], _ title: String, _ keys: String = "", _ at: [Int])
+      -> MenuShortcut
+    {
+      MenuShortcut(menu: menu, path: path, title: title, keys: keys, location: at)
+    }
+    let reading = MenuReading(
+      shortcuts: english
+        ? [
+          item("File", [], "Export", "", [1, 9]), item("File", [], "Export as PDF", "", [1, 10]),
+          item("File", ["Share"], "Mail", "", [1, 12, 0]),
+          item("File", [], "Print", "⌘P", [1, 14]),
+          item("View", [], "Hide Toolbar", "⌥⌘T", [3, 2]),
+        ]
+        : [
+          item("文件", [], "导出", "", [1, 9]), item("文件", [], "导出为 PDF", "", [1, 10]),
+          item("文件", ["共享"], "邮件", "", [1, 12, 0]), item("文件", [], "打印", "⌘P", [1, 14]),
+          item("显示", [], "隐藏工具栏", "⌥⌘T", [3, 2]),
+        ])
+    let model = LauncherModel(
+      usage: try LauncherUsage(db: Database(path: ":memory:")),
+      apps: [AppCatalog.item(path: preview, languages: [english ? "en" : "zh-Hans"])])
+    model.boundHotKey = { $0.defaultHotKey }
+    model.engines = { [] }
+    // 「前台 App」是测试宿主自己（只拿它的 pid 当缓存的键），读到的是上面那份假菜单
+    let pid = NSRunningApplication.current.processIdentifier
+    model.menuApp = { NSRunningApplication.current }
+    model.readMenu = { pid, name, path in
+      MenuSearch.rows(reading, pid: pid, appName: name, appPath: path)
+    }
+    model.prepareForShow()
+    model.menuRows = (
+      pid, .now,
+      MenuSearch.rows(reading, pid: pid, appName: english ? "Preview" : "预览", appPath: preview)
+    )
+    for dark in [false, true] {
+      let suffix = dark ? "-dark" : ""
+      navigation.path = []
+      try snapshot(
+        ScreenshotTab(shots: nil, drawsAdvanced: true).defaultAppStorage(prefs)
+          .environment(navigation),
+        size: NSSize(width: 480, height: 560), dark: dark,
+        to: "\(out)/settings-screenshot-batch8\(suffix).png")
+      for (name, query) in [
+        ("", english ? "export" : "导出"), ("-path", english ? "share mail" : "共享 邮件"),
+        ("-keys", english ? "toolbar" : "隐藏工具"),
+      ] {
+        model.query = query
+        try snapshot(
+          LauncherPanelView(model: model),
+          size: NSSize(width: 720, height: LauncherPanelView.height(for: model)), dark: dark,
+          to: "\(out)/launcher-menu-items\(name)\(suffix).png")
+      }
+    }
+  }
+
+  /// 截图自检：把视图里第一个滚动区滚到底（拍页面最底下那几行）
+  private static func scrollToBottom(_ root: NSView) {
+    func scrollView(in view: NSView) -> NSScrollView? {
+      if let scroll = view as? NSScrollView { return scroll }
+      return view.subviews.firstNonNil(scrollView(in:))
+    }
+    guard let scroll = scrollView(in: root), let document = scroll.documentView else { return }
+    document.scroll(NSPoint(x: 0, y: document.bounds.height - scroll.contentSize.height))
   }
 
   private func snapshot(

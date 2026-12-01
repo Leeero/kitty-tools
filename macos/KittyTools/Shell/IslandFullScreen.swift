@@ -1,12 +1,15 @@
-// 刘海那块屏上前台 App 是不是全屏（2026-11-18，照 Alcove「全屏时藏起」；设置 › 刘海岛「全屏时藏起来」，默认关）。
+// 某块屏上前台 App 是不是全屏（2026-11-18，照 Alcove「全屏时藏起」；设置 › 通用「提示」里的「全屏时藏起来」，默认关；
+// 原来只看刘海屏，2026-11-27 产品体检 D4 起每块屏都看，岛的窗口在哪块屏就看哪块，没刘海的 Mac 也起作用）。
 // 公开接口 CGWindowListCopyWindowInfo（不要授权，不读窗口名；mac-native §3 的 C 接口名单里登记了这个文件）。
 // 怎么认（本机 macOS 27 实测，探针 build/research/focus-2026-11-17/probe/fullscreen，用户在场把 Safari 全屏 26 秒）：
 // 全屏时前台 App 的普通窗口（第 0 层）从刘海下沿一直到屏幕底、和屏一样宽（1710 × 1074），程序坞那扇窗口（第 20 层、
 // 整屏大）不在列表里；平时放大的窗口同样宽，但到程序坞上沿为止、程序坞在。菜单栏那一层的窗口全屏时照样在，认不了；
 // 系统的展示选项（currentSystemPresentationOptions）只管本 App，也认不了。
-// 程序坞那扇窗口在别的屏上（外接屏是主屏）时认不了——刘海屏上铺满的窗口和全屏一个样子——一律不算全屏（评审）。
+// 程序坞那扇窗口在别的屏上时认不了——这块屏上铺满的窗口和全屏一个样子——一律不算全屏（评审）；只有一块屏、或者全屏的
+// 正是程序坞所在的那块时认得出。
 // ponytail: 程序坞设成「自动隐藏」时，放大到屏幕底的窗口可能也被当成全屏（自动隐藏时程序坞那扇窗口还在不在没实测）；
 // 程序坞在别的屏上时这一项等于不起作用。要准就用辅助功能读前台窗口的 AXFullScreen（要授权）。
+// 另一件也读同一份窗口列表：岛的窗口这会儿到底在不在当前桌面上（isOnScreen，issue #55，用法见 Island+Notch 的 verifyOnScreen）。
 
 import AppKit
 
@@ -22,7 +25,7 @@ enum IslandFullScreen {
     var isDock: Bool
   }
 
-  /// 认（纯函数）：screen 是刘海那块屏（CG 坐标），top 是菜单栏 / 刘海那一条多高；前台进程有一扇第 0 层的窗口和屏一样宽、
+  /// 认（纯函数）：screen 是要看的那块屏（CG 坐标），top 是菜单栏 / 刘海那一条多高；前台进程有一扇第 0 层的窗口和屏一样宽、
   /// 顶在那一条下沿以内、底到屏幕底，而且程序坞那扇窗口哪块屏上都没有
   static func isFullScreen(_ windows: [Window], screen: CGRect, top: CGFloat, front: pid_t) -> Bool
   {
@@ -35,7 +38,7 @@ enum IslandFullScreen {
     }
   }
 
-  /// 现在刘海那块屏上前台是不是全屏（读一次窗口列表，主线程，约 1 ms）
+  /// 现在这块屏上前台是不是全屏（读一次窗口列表，主线程，约 1 ms）
   static func isFullScreen(on screen: NSScreen) -> Bool {
     guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
       let main = NSScreen.screens.first,
@@ -56,5 +59,23 @@ enum IslandFullScreen {
     }
     return isFullScreen(
       windows, screen: frame, top: max(screen.safeAreaInsets.top, 24), front: front)
+  }
+
+  /// 窗口服务器说这扇窗口在不在当前桌面的在屏列表里（主线程，一次约 0.7 ms）；问不到是 nil。窗口自己的
+  /// isOnActiveSpace 认不出「掉出了所有桌面」：没排上去、排下去了也说 true（2026-11-26 本机 27.0.1 探针）。
+  /// 透明度 0 的窗口照样在列表里（全屏时藏着的岛不算不在）；排上去的那一拍事件循环走完就在，排下去要过 0.1–0.3 s 才不在。
+  /// 列表整个是空的（屏都睡着、切到别的用户）算问不到
+  static func isOnScreen(_ number: Int) -> Bool? {
+    guard number > 0,
+      let list = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+      !list.isEmpty
+    else { return nil }
+    return list.contains { $0[kCGWindowNumber as String] as? Int == number }
+  }
+
+  /// 算不算掉出了当前桌面（纯函数，issue #55）：窗口自己以为排在屏上、有屏幕（屏都睡着时列表是空的）、窗口服务器却说不在
+  static func lostSpace(visible: Bool, onScreen: Bool?, hasScreens: Bool) -> Bool {
+    visible && hasScreens && onScreen == false
   }
 }

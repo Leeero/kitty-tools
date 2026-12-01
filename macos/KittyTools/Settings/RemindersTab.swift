@@ -3,7 +3,8 @@
 // 下面一节「专注模式」：开着任何专注模式时到点的提醒怎么出、现在生没生效、按模式另选的滤镜在系统设置哪里（2026-11-17，
 // ReminderFocus / SystemFocus）。
 // 页头画在自己的 NavigationStack 里，推进时一起换掉。列表直接读写偏好里的 JSON（Prefs.reminders）：ReminderCenter 看着偏好变化跟上，
-// 它删掉响过的一次性提醒时这一页也跟着变。「+」›「新提醒」先不存：推进详情页，第一次改动时才加进列表（Reminder.saving）。
+// 它删掉响过的一次性提醒时这一页也跟着变。「+」›「新提醒」先不存：推进详情页，第一次改动或点页头的「添加」时才加进列表
+// （Reminder.saving）；启动器一句话认出的重复提醒（产品体检 C4）也这样推进来，预填好（SettingsNavigation.freshReminder）。
 
 import SwiftUI
 
@@ -12,6 +13,8 @@ struct RemindersTab: View {
   var fixed: [Reminder]?
   /// 截图自检固定「现在」（摘要里的今天 / 明天）
   var now: Date?
+  /// 截图自检：添加了哪些插件（刘海岛、状态屏那几档灰不灰）；nil = 偏好里的
+  var plugins: Set<Feature>?
   @AppStorage(Prefs.reminders) private var data: Data?
   @AppStorage(Prefs.remindersSnoozeMinutes) private var snooze = 5
   @Environment(SettingsNavigation.self) private var navigation
@@ -19,8 +22,6 @@ struct RemindersTab: View {
   @State private var selection: String?
   /// 等确认删除的（自己加的、改过的）
   @State private var removing: String?
-  /// 「+」›「新提醒」推进去、还没存的那一条（详情页第一次改动时才加进列表）
-  @State private var fresh: Reminder?
 
   var body: some View {
     NavigationStack(path: Bindable(navigation).path) {
@@ -30,7 +31,9 @@ struct RemindersTab: View {
       }
       .navigationTitle(SettingsPage.reminders.title)
       .navigationDestination(for: String.self) { id in
-        ReminderDetail(id: id, fixed: fixed, now: now, fresh: fresh?.id == id ? fresh : nil)
+        ReminderDetail(
+          id: id, fixed: fixed, now: now, plugins: plugins,
+          fresh: navigation.freshReminder?.id == id ? navigation.freshReminder : nil)
       }
     }
     .task { await StatusEmoji.warmStills() }
@@ -70,19 +73,16 @@ struct RemindersTab: View {
             addMenu(list, isFull: isFull)
           }
         } header: {
-          Text("提醒")
+          InfoHeader("提醒", info: "点一行编辑，右边的开关暂停或打开那一条。一次性的提醒点了「知道了」就从列表里拿掉。")
+            .settingsAnchor(.remindersList)
         } footer: {
-          SectionFootnote(
-            isFull
-              ? "点一行编辑，右边的开关暂停或打开那一条。一次性的提醒点了「知道了」就从列表里拿掉。最多 \(Reminder.maxCount) 条，已经满了，删掉一条才能再加。"
-              : "点一行编辑，右边的开关暂停或打开那一条。一次性的提醒点了「知道了」就从列表里拿掉。")
+          // 满了是状态，照旧写在页脚
+          if isFull { SectionFootnote("最多 \(Reminder.maxCount) 条，已经满了，删掉一条才能再加。") }
         }
         Section {
           EmojiPackToggle()
         } header: {
           Text("图标")
-        } footer: {
-          SectionFootnote(EmojiPackToggle.footnote)
         }
         Section {
           Picker(selection: $snooze) {
@@ -91,20 +91,22 @@ struct RemindersTab: View {
             Text("「稍后」推多久")
             Text("提醒到点后点「稍后」，过这么久再提醒一次")
           }
+          .settingsAnchor(.remindersSnooze)
         } header: {
-          Text("到点之后")
-        } footer: {
-          SectionFootnote(
-            "电脑睡着、锁着屏或者没打开 Kitty 时到点的提醒，晚 5 分钟以内的照常提醒，更晚的回来后合成一条告诉你。每隔一阵的提醒碰上锁屏、睡眠，或者 5 分钟没碰键盘鼠标，算休息过了，回来重新数。"
+          InfoHeader(
+            "到点之后",
+            info:
+              "电脑睡着、锁着屏或者没打开 Kitty 时到点的提醒，晚 5 分钟以内的照常提醒，更晚的回来后合成一条告诉你。每隔一阵的提醒碰上锁屏、睡眠，或者 5 分钟没碰键盘鼠标，算休息过了，回来重新数。"
           )
         }
         // 截图自检（fixed）不读这台 Mac 记着的专注模式，固定画「照常」、读得到日志
-        FocusSection(fixed: fixed != nil)
+        FocusSection(fixed: fixed != nil, islandAdded: plugins.map { $0.contains(.island) })
       }
       .gated(by: .reminders)
       PluginAboutSection(plugin: .reminders)
     }
     .formStyle(.grouped)
+    .settingsScrollTarget()
   }
 
   /// 单击一行推进详情页，↑↓ 选中（给「−」和 ⌫ 用）、↩ 推进，拖动排序（同状态屏的状态列表）
@@ -182,7 +184,7 @@ struct RemindersTab: View {
 
   private func open(_ id: String, fresh: Reminder? = nil) {
     selection = nil
-    self.fresh = fresh
+    navigation.freshReminder = fresh
     navigation.path = [id]
   }
 
@@ -252,24 +254,46 @@ struct ReminderIcon: View {
 }
 
 /// 专注模式那一节（2026-11-17 拍板 B8，晚上改成任何专注模式都认，B2）：开着专注模式时怎么出、现在生没生效（滤镜加在哪几个模式上
-/// 读不到）；按钮打开系统设置里专注模式那一页，按模式另选
+/// 读不到）；按钮打开系统设置里专注模式那一页，按模式另选。刘海岛插件没添加时「只在刘海上挂图标」那一档灰着、选着它的按
+/// 「照弹轻提醒、不出声」算（ReminderCenter.focusOutcome），菜单旁边一颗「添加刘海岛」（产品体检 D1 P6；不写说明）
 private struct FocusSection: View {
   /// 截图自检：不读这台 Mac 现在的专注模式（画「照常」、读得到日志）
   var fixed = false
+  /// 截图自检：刘海岛添加没有；nil = 偏好里的
+  var islandAdded: Bool?
   @AppStorage(Prefs.remindersDuringFocus) private var during = ReminderFocusStyle.light.rawValue
+  @AppStorage(Feature.island.prefsKey) private var islandOn = Feature.island.defaultOn
 
   var body: some View {
     let style = fixed ? ReminderFocusStyle.normal : ReminderFocus.shared.style
     let mode = fixed ? nil : ReminderFocus.shared.mode
+    let island = islandAdded ?? islandOn
     Section {
-      Picker(selection: $during) {
-        Text("只在刘海上挂图标").tag(ReminderFocusStyle.light.rawValue)
+      let picker = Picker(selection: $during) {
+        Text("只在刘海上挂图标").tag(ReminderFocusStyle.light.rawValue).disabled(!island)
         Text("先不提醒，结束后再响").tag(ReminderFocusStyle.hold.rawValue)
         Text("照常提醒").tag(ReminderFocusStyle.normal.rawValue)
       } label: {
         Text("专注模式开着时，到点的提醒")
-        Text(Self.status(style, mode: mode?.displayName))
+        Text(Self.status(style, mode: mode?.displayName, islandAdded: island))
       }
+      Group {
+        if island {
+          picker
+        } else {
+          LabeledContent {
+            HStack(spacing: 8) {
+              Button("添加刘海岛") { PluginsPage.add(.island, navigation: nil) }
+                .buttonStyle(BrandButtonStyle())
+              picker.labelsHidden().fixedSize()
+            }
+          } label: {
+            Text("专注模式开着时，到点的提醒")
+            Text(Self.status(style, mode: mode?.displayName, islandAdded: island))
+          }
+        }
+      }
+      .settingsAnchor(.remindersFocus)
       // 读不到系统日志：只剩滤镜（不是管理员账户、系统改了日志的写法）
       if !fixed, SystemFocus.shared.isRunning, !SystemFocus.shared.isReadable {
         Text("读不到系统的专注模式：只认加了「提醒」滤镜的模式").foregroundStyle(.orange)
@@ -283,10 +307,10 @@ private struct FocusSection: View {
         Text("在某个模式的「专注模式滤镜」里添加 Kitty Tools 的「提醒」")
       }
     } header: {
-      Text("专注模式")
-    } footer: {
-      SectionFootnote(
-        "开着任何专注模式（勿扰、睡眠、工作、自己建的）都算。滤镜里另选了的模式以滤镜为准：比如这里选「照常提醒」，只给「工作」加滤镜选「只在刘海上挂图标」。挂在刘海上的提醒，专注模式结束后一起弹一次。要紧的提醒在它的详情里打开「专注模式时也照常提醒」。"
+      InfoHeader(
+        "专注模式",
+        info:
+          "开着任何专注模式（勿扰、睡眠、工作、自己建的）都算。滤镜里另选了的模式以滤镜为准：比如这里选「照常提醒」，只给「工作」加滤镜选「只在刘海上挂图标」。挂在刘海上的提醒，专注模式结束后一起弹一次。要紧的提醒在它的详情里打开「专注模式时也照常提醒」。"
       )
     }
   }
@@ -294,9 +318,13 @@ private struct FocusSection: View {
   /// 系统设置里专注模式那一页
   static let settingsURL = "x-apple.systempreferences:com.apple.Focus-Settings.extension"
 
-  /// 「现在」那一行（纯函数）：认得出是哪个模式时带上名字
-  static func status(_ style: ReminderFocusStyle, mode: String?) -> LocalizedStringResource {
+  /// 「现在」那一行（纯函数）：认得出是哪个模式时带上名字。刘海岛没添加时「挂图标」挂不上，照弹轻提醒、不出声（D1）
+  static func status(_ style: ReminderFocusStyle, mode: String?, islandAdded: Bool = true)
+    -> LocalizedStringResource
+  {
     switch (style, mode) {
+    case (.light, let name?) where !islandAdded: "现在：「\(name)」开着，到点的提醒不出声"
+    case (.light, nil) where !islandAdded: "现在：专注模式开着，到点的提醒不出声"
     case (.light, let name?): "现在：「\(name)」开着，到点的提醒只挂在刘海上"
     case (.hold, let name?): "现在：「\(name)」开着，到点的提醒等它结束再响"
     case (.light, nil): "现在：专注模式开着，到点的提醒只挂在刘海上"

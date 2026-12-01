@@ -7,7 +7,8 @@
 // 范围和筛选只以搜索框里的标签出现：Tab 开关筛选面板、⇧Tab 循环范围、⌫（搜索为空）先选中最后一个标签再删；
 // ⌘K 或 →（光标在末尾）打开操作面板，← 关掉；两个面板开着时搜索框用来过滤条目，↑↓ ↩ 选择执行，Esc 关掉；
 // ⌘K 里「移到收藏夹 ›」→ / ↩ 进子列表、← / Esc 回来；右键菜单和 ⌘K 是同一份动作表（actions(for:targets:)）；
-// ⌘Y 放大预览（QuickLookView，单独的浮层，不抢键盘：↑↓ 照样在这里换条目）。
+// ⌘Y 放大预览（QuickLookView，单独的浮层，不抢键盘：↑↓ 照样在这里换条目）；搜索框空着时按空格同样开关（handleSpace，
+// 从搜索框的 onSpace 进来：字进了框才判断，输入法组字的空格吞不到；有字时空格照常输入）。
 // 按类型的动作：⌘T 翻译、⌘O 打开链接 / 文件、⌘R 在访达中显示、⌥⌘C 复制路径、图片和文字钉到屏幕；行能拖到别的 App（dragItems）。
 
 import AppKit
@@ -60,8 +61,12 @@ import Observation
     case edit(UUID)
     case newSnippet, manageGroups
     case newGroup(Set<UUID>)
+    /// 片段的关键词（设置 › 剪贴板「打关键词展开片段」开着时）
+    case keyword(UUID)
     /// 片段里有 {input}：粘贴 / 复制前一个个填（X20）
     case fill(Fill)
+    /// ⌘K / 右键「清空普通历史…」的确认（issue #62）：↩ 清空、Esc 取消
+    case clearHistory
 
     var id: String { String(describing: self) }
   }
@@ -95,6 +100,8 @@ import Observation
   @ObservationIgnored var resize: (CGFloat) -> Void = { _ in }
   @ObservationIgnored var openTranslate: (String) -> Void = { _ in }
   @ObservationIgnored var openSettings: () -> Void = {}
+  /// 打开设置、落到那一行（底栏「没记下来」那句的「设置…」，D8）
+  @ObservationIgnored var openSetting: (SettingsItem) -> Void = { _ in }
   @ObservationIgnored var openQuickLook: () -> Void = {}
   /// 钉到屏幕（AppDelegate 接 PinBoard.pin，单测里什么都不做）：图、点尺寸的全局 frame
   @ObservationIgnored var pinImage: (CGImage, CGRect) -> Void = { _, _ in }
@@ -119,10 +126,23 @@ import Observation
   /// 启动器「cb 关键词」呼出面板后直接设它；reset() 清空
   var query = "" {
     didSet {
+      if query != oldValue { queriedAt = ProcessInfo.processInfo.systemUptime }
       armsLastToken = false
       restartBrowsing()
       noteActivity()
     }
+  }
+  /// 上一次改搜索词的时刻（开机以来的秒数；写的值和原来一样不算）
+  @ObservationIgnored private var queriedAt: TimeInterval = 0
+  /// 刚打过字（搜索词这一下改了还不到 LauncherModel.typingGap）：结果条数变了时面板高度直接到位、不做动画
+  /// （Whisker §1「每次按键后的结果刷新 0 ms」；同启动器 P4：窗口帧动画那 0.14–0.18 s 的每一帧 SwiftUI 都把整块面板
+  /// 按新的高重排一遍，后面打的字要等它）。和启动器不同，第一个字也不动画：剪贴板的列表本来就在，
+  /// 打字只是把它变短。新条目进来、删除、筛选照常动画
+  var isTyping: Bool { Self.isTyping(queriedAt, now: ProcessInfo.processInfo.systemUptime) }
+
+  /// isTyping 的纯函数（单测）
+  static func isTyping(_ queriedAt: TimeInterval, now: TimeInterval) -> Bool {
+    now - queriedAt < LauncherModel.typingGap
   }
   var scope = Scope.all { didSet { restartBrowsing() } }
   /// nil = 全部类型。选了图片 / 文件就清掉形态筛选（形态只对文本有意义）
@@ -184,8 +204,10 @@ import Observation
   var armsLastToken = false
   /// 选中高亮这次怎么移动（Whisker §4）：键盘单按 snap，连发与筛选变化不动画，点选 glide
   private(set) var selectionMotion = Style.Motion.instant
-  /// 列表增删的动画：筛选 / 搜索换列表时这一次不动画（instant），视图画完这次后调 settleList() 恢复
-  private(set) var listMotion = Style.Motion.settle
+  /// 列表增删的动画：筛选 / 搜索换列表时这一次不动画（instant），视图画完这次后调 settleList() 恢复。
+  /// 不被观察（美化与提速 P3）：视图只在列表真变了、本来就要重画的那一次读它；恢复成 settle 不该再让整块面板重画一遍
+  /// （原来打一个字后跟着再画一遍）
+  @ObservationIgnored private(set) var listMotion = Style.Motion.settle
   /// 每次换列表（筛选 / 搜索）加一：视图据此在画完后恢复 listMotion
   private(set) var listGeneration = 0
   /// 条目里的第一个链接（⌘K / 右键「打开链接」；按条目缓存，右键菜单每画一行都要问，别每次都跑 NSDataDetector）。
@@ -258,6 +280,15 @@ import Observation
     !query.isEmpty || kind != nil || form != nil || sourceBundleID != nil || groupFilter != .all
   }
 
+  /// 只按一个收藏夹筛（没有搜索词、别的筛选，范围不是片段），这个收藏夹里一条都没有：空状态说「这个收藏夹还是空的」、
+  /// 教怎么放进来，不给「清除搜索和筛选」（第五轮体检 U8：一点连收藏夹筛选也清了）
+  var isEmptyGroup: Bool {
+    guard case .group(let id) = groupFilter, query.isEmpty, kind == nil, form == nil,
+      sourceBundleID == nil, scope != .snippets
+    else { return false }
+    return !store.items.contains { $0.groupID == id }
+  }
+
   /// 片段范围第一行的「＋ 新建片段」：片段范围里搜索 / 筛选没有结果时不画，让位给「没有匹配的条目」和清除按钮
   func showsNewSnippetRow(in items: [ClipItem]) -> Bool {
     scope == .snippets && !(items.isEmpty && isFiltered)
@@ -271,6 +302,8 @@ import Observation
     form = nil
     sourceBundleID = nil
     groupFilter = .all
+    // 点按钮清掉的不是在打字：面板长回去照常动画
+    queriedAt = 0
   }
 
   /// 透镜和放大预览里的正文：JSON 按开关美化（结果按条目缓存）。ponytail: 超长文本只预览前 10 万字，粘贴仍是全文
@@ -396,6 +429,8 @@ import Observation
       } else {
         return false
       }
+    // 清空的确认卡没有自己的输入框（焦点留在搜索框）：↩ 从这里进来
+    case #selector(NSResponder.insertNewline(_:)) where isConfirmingClear: clearHistory()
     case _ where dialog != nil: return false
     case #selector(NSResponder.insertTab(_:)):
       palette = palette == .filters ? nil : .filters
@@ -450,7 +485,8 @@ import Observation
     noteActivity()
     // 不看大写锁定和 fn（⌘⌦ 带 fn），和 OverlayPanel 的 ⌘W 同一套判断
     let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-    let key = Int(event.keyCode)
+    // 字母、标点按打出来的字认（E2：德语键盘上 ⌘Z 不再当成 ⌘Y、法语上不再当成 ⌘W）
+    let key = event.typedKeyCode
     // ⌘W 在对话框开着时先关对话框（同 Esc 逐级退），不让 OverlayPanel 连面板带没保存的字一起收掉
     if dialog != nil, key == kVK_ANSI_W, modifiers == .command {
       dialog = nil
@@ -496,7 +532,7 @@ import Observation
   private func handleCommandKey(_ event: NSEvent) -> Bool {
     let fieldEditor = event.window?.firstResponder as? NSTextView
     let fieldHasSelection = (fieldEditor?.selectedRange().length ?? 0) > 0
-    switch Int(event.keyCode) {
+    switch event.typedKeyCode {
     case kVK_Return: copySelection()
     case kVK_ANSI_C where !fieldHasSelection: copySelection()
     // 焦点在放大预览的正文里（不是搜索框）时 ⌘A 是全选那段文字
@@ -528,7 +564,7 @@ import Observation
       guard let single = singleTarget, single.kind == .file else { return beep() }
       revealInFinder(single)
     default:
-      guard let digit = Self.digitKeys.firstIndex(of: Int(event.keyCode)) else { return false }
+      guard let digit = HotKey.digitKeys.firstIndex(of: Int(event.keyCode)) else { return false }
       let items = visibleItems
       if digit < items.count { paste([items[digit]]) }
     }
@@ -540,11 +576,6 @@ import Observation
     NSSound.beep()
     return true
   }
-
-  private static let digitKeys = [
-    kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8,
-    kVK_ANSI_9,
-  ]
 
   /// extending：⇧↑ / ⇧↓，从锚点到新位置整段选中（和系统列表一致）
   private func move(by offset: Int, extending: Bool = false) {
@@ -567,6 +598,9 @@ import Observation
       multiSelection = []
     }
     select(items[next])
+    // 焦点一直在搜索框：说出选中了什么（A1；图片的摘要本来就是「图片 宽×高」，不再说一遍种类）
+    let item = items[next]
+    Island.announceSettled(item.title, item.kind == .image ? nil : item.kind.title)
   }
 
   // MARK: 放大预览
@@ -585,6 +619,15 @@ import Observation
     } else {
       NSSound.beep()
     }
+  }
+
+  /// 搜索框空着时打的空格（CommandTextField.onSpace）：同 ⌘Y。筛选 / 操作面板开着时框里是过滤词、对话框开着时
+  /// 不是它的事，交还输入框；按住不放的连发吞掉、不来回开关
+  func handleSpace() -> Bool {
+    noteActivity()
+    guard palette == nil, dialog == nil else { return false }
+    if !Style.isKeyRepeat { toggleQuickLook() }
+    return true
   }
 
   /// 预览浮层收走了（缩回放完、点了外面、跟着面板收起）：同步状态、拆掉卡片
@@ -618,15 +661,17 @@ import Observation
   /// 单击选中（透镜滑过去），双击粘贴；⌘ 单击切换勾选，⇧ 单击从锚点选到这里。
   /// 双击以第一下选中的条目为准：第一下让透镜收放、行会位移，第二下可能落在别的行上。
   /// 打开「单击条目直接粘贴」后没有第一下，粘贴的就是点中的这条
-  func click(_ item: ClipItem) {
+  /// forced：不看 NSApp.currentEvent、按给定的来（旁白「按下」一行只选中：最后一个事件刚好是双击松开时会被当成粘贴）
+  func click(_ item: ClipItem, as forced: Click? = nil) {
     noteActivity()
     let closesMenu = palette != nil
     isBrowsing = true
     selectionMotion = .glide
     palette = nil
-    switch Self.click(
-      modifiers: NSApp.currentEvent?.modifierFlags ?? [], clicks: Style.clickCount,
-      pastesOnClick: pastesOnClick)
+    switch forced
+      ?? Self.click(
+        modifiers: NSApp.currentEvent?.modifierFlags ?? [], clicks: Style.clickCount,
+        pastesOnClick: pastesOnClick)
     {
     case .check:
       if multiSelection.isEmpty, let current = selectedItem { multiSelection = [current.id] }
@@ -919,9 +964,7 @@ import Observation
       island?.show("没能钉到屏幕", detail: gone, tone: .error)
       return
     }
-    let mouse = NSEvent.mouseLocation
-    guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
-    else { return }
+    guard let screen = NSScreen.underMouse else { return }
     let (scale, visible) = (screen.backingScaleFactor, screen.visibleFrame)
     if !isPinned { hidePanel() }
     let files = store.images
@@ -963,8 +1006,9 @@ import Observation
       y: (visible.midY - height / 2 - offset).rounded(), width: width, height: height)
   }
 
-  /// 新建片段（名称存成备注，搜索时能搜到；体检 C2）：被当前范围、筛选、搜索挡住看不见时（像没存上），用刘海说一声
-  func saveSnippet(_ text: String, name: String = "") {
+  /// 新建片段（名称存成备注，搜索时能搜到；体检 C2）：被当前范围、筛选、搜索挡住看不见时（像没存上），用刘海说一声。
+  /// keyword：片段展开的关键词（对话框里查过存得了；空的不动已有的）
+  func saveSnippet(_ text: String, name: String = "", keyword: String = "") {
     store.saveSnippet(text)
     // 刚存的那条按正文找：store.record 按复制时间插，不保证在最前（同 ClipboardStore.saveSnippet）
     guard let saved = store.items.first(where: { $0.kind == .text && $0.text == text }) else {
@@ -972,6 +1016,12 @@ import Observation
     }
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     if !name.isEmpty { store.update([saved.id]) { $0.note = name } }
+    if let keyword = SnippetKeyword.normalized(keyword),
+      keywordCheck(keyword, editing: saved.id).problem == nil
+    {
+      store.update([saved.id]) { $0.keyword = keyword }
+      WhatsNew.touch(section: "打关键词展开片段", of: .clipboard)
+    }
     guard !visibleItems.contains(where: { $0.id == saved.id }) else { return }
     island?.show("已存为片段", detail: "\(Island.excerpt(text))", symbol: "text.badge.star")
   }
@@ -996,6 +1046,15 @@ import Observation
     // 放大预览开着时底栏和图钉都被它盖住，改走刘海（岛自己会播报）
     guard isQuickLooking, let island else { return showToast(.message(text)) }
     island.show(text, symbol: pinning ? "pin.fill" : "pin")
+  }
+
+  /// 打关键词展开片段开着没有（新建片段那一行关键词、⌘K「关键词…」看它）；截图自检换成固定的，不读宿主 App 的偏好
+  @ObservationIgnored var keywordsOn: () -> Bool = { SnippetExpander.isOn() }
+
+  /// 片段展开里带 {input} 的片段（关键词已经删掉）：选中这一条，走粘贴，粘贴前照常一个个问（面板已经呼出来了）
+  func fillSnippet(_ item: ClipItem) {
+    select(item)
+    paste([item])
   }
 
   /// 片段里有 {input} 要填（X20）：开填空对话框、这次先不粘，填完由 finishFill 接着做；没有要填的返回 false
@@ -1083,13 +1142,8 @@ import Observation
     .joined(separator: "\n")
   }
 
-  /// 片段 {clipboard:N}：历史第 N 条文本（按全部历史、不看筛选，跳过图片、文件和片段：
-  /// 片段是模板不是复制来的字，刚粘过的片段排在最前，不跳过的话 {clipboard:1} 会取到它自己）
-  private func historyText(_ n: Int) -> String? {
-    guard n > 0 else { return nil }
-    return store.items.lazy.filter { $0.kind == .text && !$0.isSnippet }.dropFirst(n - 1).first?
-      .text
-  }
+  /// 片段 {clipboard:N}（ClipboardStore.historyText）
+  private func historyText(_ n: Int) -> String? { store.historyText(n) }
 
   private func plainItem(_ text: String) -> NSPasteboardItem {
     let item = NSPasteboardItem()
@@ -1191,6 +1245,26 @@ import Observation
     showUndo("已删除收藏夹「\(group.name)」", symbol: "folder.badge.minus")
   }
 
+  /// 关键词框里打的这个怎么样（editing：正在编的这一条，不和自己比；新建时 nil）。只和别的片段比
+  func keywordCheck(_ keyword: String, editing id: UUID?) -> SnippetKeyword.Check {
+    let others = store.items.compactMap { item -> SnippetKeyword.Other? in
+      guard item.isSnippet, item.id != id, let keyword = item.keyword else { return nil }
+      return SnippetKeyword.Other(
+        keyword: keyword, title: SnippetKeyword.title(note: item.note, text: item.text))
+    }
+    return SnippetKeyword.check(keyword, others: others)
+  }
+
+  /// 存关键词（「关键词…」对话框）：空的就是去掉；存不了的不存（对话框里已经拦着）
+  func setKeyword(_ raw: String, of id: UUID) {
+    let keyword = SnippetKeyword.normalized(raw)
+    guard keyword == nil || keywordCheck(raw, editing: id).problem == nil else { return }
+    store.update([id]) { $0.keyword = keyword }
+    // 0.10.3 的「新」挂在 设置 › 剪贴板「打关键词展开片段」：存过一个关键词就算看过
+    if keyword != nil { WhatsNew.touch(section: "打关键词展开片段", of: .clipboard) }
+    noteActivity()
+  }
+
   /// 编辑正文（按条目缓存的形态、链接、美化结果连正文一起记，换了正文自己就不认了：体检 B18）
   func edit(_ id: UUID, text: String) {
     store.update([id]) { $0.text = text }
@@ -1230,6 +1304,23 @@ import Observation
       try? await Task.sleep(for: .seconds(toast.seconds))
       guard !Task.isCancelled else { return }
       self.toast = nil
+    }
+  }
+
+  /// 呼出面板时说一次上次以来没记下来的复制（产品体检 D8）：不带内容，只说条数和原因；有疑似密钥的带「设置…」去那个开关
+  func showSkipped(_ skipped: ClipboardWatcher.Skipped) {
+    guard let text = Self.skippedText(skipped) else { return }
+    showToast(.notice(text, settings: skipped.sensitive > 0))
+  }
+
+  /// 那一句（纯函数配单测）：两种原因合成一句；都没有是 nil
+  static func skippedText(_ skipped: ClipboardWatcher.Skipped) -> String? {
+    let count = skipped.sensitive + skipped.tooLarge
+    switch (skipped.sensitive > 0, skipped.tooLarge > 0) {
+    case (true, true): return String(localized: "刚才有 \(count) 条没有记录：疑似密钥或卡号、超过 5 MB")
+    case (true, false): return String(localized: "刚才有 \(count) 条疑似密钥或卡号没有记录")
+    case (false, true): return String(localized: "刚才有 \(count) 条超过 5 MB 的文字没有记录")
+    case (false, false): return nil
     }
   }
 
@@ -1322,7 +1413,9 @@ import Observation
           prettyJSON.toggle()
         }
       }
-      add("放大预览", "eye", "⌘Y", section: 1) { [unowned self] in
+      // 写这时按得动的那个键：搜索框空着是空格，有字时空格要打进框里，写 ⌘Y
+      let previewKey = query.isEmpty ? String(localized: "空格") : "⌘Y"
+      add("放大预览", "eye", previewKey, section: 1) { [unowned self] in
         select(single)
         toggleQuickLook()
       }
@@ -1344,7 +1437,7 @@ import Observation
     }
     if let single, single.kind == .text, !single.isSnippet {
       add("存为片段", "text.badge.star", section: 2) { [unowned self] in
-        store.update([single.id]) { $0.isSnippet = true }
+        store.markSnippet(single.id)
       }
     }
     // 移出片段（体检 C1）：多选时有片段就给
@@ -1357,6 +1450,10 @@ import Observation
     if let single {
       // 备注：所有条目都能写（体检 A3），不设快捷键（⌘R 给了在访达中显示）
       add("备注…", "note.text", section: 2) { [unowned self] in dialog = .note(single.id) }
+      // 片段的关键词：打关键词展开片段开着才有（关键词只在它那里有用）
+      if single.isSnippet, keywordsOn() {
+        add("关键词…", "keyboard", section: 2) { [unowned self] in dialog = .keyword(single.id) }
+      }
       if single.kind == .text {
         add("编辑内容…", "pencil", "⌘E", section: 2) { [unowned self] in
           dialog = .edit(single.id)
@@ -1364,7 +1461,38 @@ import Observation
       }
     }
     add("删除", "trash", "⌘⌫", section: 3, isDestructive: true) { [unowned self] in delete(ids) }
+    // 4 整个普通历史（issue #62，同翻译历史 ⌘K 的「清空历史…」）：「全部」范围里、还有普通历史时才给。
+    // contains 碰到第一条普通历史就停（通常就在最前面），右键每画一行算一次也不贵
+    if scope == .all, store.items.contains(where: { !$0.isRetained }) {
+      add("清空普通历史…", "xmark.bin", section: 4, isDestructive: true) { [unowned self] in
+        dialog = .clearHistory
+      }
+    }
     return actions
+  }
+
+  /// 清空的确认卡开着
+  var isConfirmingClear: Bool {
+    if case .clearHistory = dialog { true } else { false }
+  }
+
+  /// 确认卡上「清空」/ ↩：和 设置 › 剪贴板「立即清空普通历史…」同一个动作（先提交撤销栈，收藏和片段留着，不能撤销）
+  func clearHistory() {
+    dialog = nil
+    toastTask?.cancel()
+    toast = nil  // 「已删除 N 条 · 撤销 ⌘Z」不作数了：撤销栈跟着提交了
+    listMotion = .settle
+    var count = 0
+    changingList { count = store.clearOrdinary() }
+    Self.announceCleared(count, island: island)
+  }
+
+  /// 清空普通历史之后刘海岛那一句（面板和设置共用）
+  static func announceCleared(_ count: Int, island: Island?) {
+    island?.show(
+      count > 0 ? "已清空普通历史" : "没有可清空的普通历史",
+      detail: count > 0 ? "删了 \(count) 条，收藏和片段留着" : nil,
+      tone: count > 0 ? .success : .info, symbol: "trash.circle.fill")
   }
 
   /// 收藏夹列表（⌘K「移到收藏夹」的子列表、多选底栏「收藏夹…」同一份，按拖动排的顺序）：
@@ -1491,9 +1619,11 @@ import Observation
   }
 
   private func moveAction(by offset: Int) {
-    let count = filteredActions.count
+    let actions = filteredActions
+    let count = actions.count
     guard count > 0 else { return }
     actionSelection = (actionSelection + offset + count) % count
+    ActionMenu.announce(actions[actionSelection])
   }
 
   func runSelectedAction() {
@@ -1594,6 +1724,7 @@ import Observation
     let live = Set(store.items.map(\.id))
     formCache = formCache.filter { live.contains($0.key) }
     linkCache = linkCache.filter { live.contains($0.key) }
+    ClipRowView.prune(keeping: live)
   }
 
   /// 筛选 / 搜索变了：回到第一条；勾选只留新列表里看得见的（一条不剩就退出多选，体检 B8）

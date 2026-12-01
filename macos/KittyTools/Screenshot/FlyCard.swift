@@ -26,10 +26,11 @@ enum FlyCard {
       }
     }
 
-    /// 存到的文件夹的显示名（访达里的名字：中文系统上 Desktop 是「桌面」，同保存 ▾ 菜单的「存储到「桌面」」）
+    /// 存到的文件夹的显示名（访达里的名字：中文系统上 Desktop 是「桌面」，同保存 ▾ 菜单的「存储到「桌面」」；
+    /// 快速保存的文件夹读存下的名字，第五轮体检 P2）
     var folder: String? {
       if case .saved(let url) = self {
-        FileManager.default.displayName(atPath: url.deletingLastPathComponent().path)
+        ScreenshotOutput.folderName(of: url.deletingLastPathComponent())
       } else {
         nil
       }
@@ -306,8 +307,11 @@ struct VideoMarks: View {
         .accessibilityHidden(true)
     } else {
       let side: CGFloat = compact ? 22 : 28
+      let size: CGFloat = compact ? 9 : 12
       Image(systemName: "play.fill")
-        .font(.system(size: compact ? 9 : 12, weight: .bold))
+        .font(.system(size: size, weight: .bold))
+        // 三角按视觉重心摆（产品体检 V1）
+        .offset(Style.opticalOffset("play.fill", size: size))
         .frame(width: side, height: side)
         .hudMark(Circle())
         .frame(maxWidth: .infinity, maxHeight: .infinity)

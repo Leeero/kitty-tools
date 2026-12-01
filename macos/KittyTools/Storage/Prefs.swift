@@ -17,14 +17,28 @@ enum Prefs {
   static let dockIconOnTahoe = "dockIconOnTahoe"
   /// 菜单栏图标样式（StatusItem.IconStyle.rawValue）：template 单色剪影（默认）/ color 彩色 App 图标（第 9 批 M2）
   static let statusItemStyle = "statusItemStyle"
+  /// 主界面（2026-11-28 issue #60，设置 › 通用 › 菜单栏）：格子挪过的先后、藏掉的格子（都是一行一个编号 = Home.Tile.id，
+  /// 读的时候过 Home.Layout；这一版不认识的编号留着）、按功能分组（默认开）、图标颜色（Home.IconStyle：color / mono）。
+  /// 空着 = 照原来的先后、全显示。跟着设置导出、同步
+  static let homeOrder = "homeOrder"
+  static let homeHidden = "homeHidden"
+  static let homeGrouped = "homeGrouped"
+  static let homeIconStyle = "homeIconStyle"
+  /// 放到主界面的启动器命令（issue #60 第 3 批）：一行一个命令表的编号（builtin:port、system:lock、bundled:…、script:~/…），
+  /// 放的先后；拿掉就是删掉那一行。这台 Mac 上没有的（别的 Mac 上的脚本）留着、不画。跟着设置导出、同步
+  static let homeCommands = "homeCommands"
   /// 剪贴板面板点外即关；底栏图钉 / ⌘P = 把它关掉（固定）。设置页不再有这个开关（体检 A9），只存图钉状态
   static let clipboardHideOnUnfocus = "clipboardHideOnUnfocus"
   /// 启动器搜哪些浏览器的书签：开着的浏览器 id（Browsers.all 里的，换行分隔；第 12 批起一个键管全部）
   static let launcherBrowserBookmarks = "launcherBrowserBookmarks"
   /// 书签开着的浏览器里，哪些也搜浏览历史（同上，默认都关；书签开关关着的不算，体检 D8）
   static let launcherBrowserHistory = "launcherBrowserHistory"
-  /// 书签默认只开 Chrome（Chromium 系的书签不要额外授权，网址是启动器里用得最多的）；Safari 要完全磁盘访问权限，默认关
+  /// 书签默认只开 Chrome（Chromium 系的书签不要额外授权，网址是启动器里用得最多的）；Safari 要完全磁盘访问权限，默认关。
+  /// 新装时再加上系统默认浏览器那一家（seedNewInstall，产品体检 C2），注册的默认值不动
   static let defaultBookmarkIDs = "chrome"
+  /// 启动器里提示过一次「允许读取 Safari 书签」了（产品体检 C2：书签开着 Safari、没给完全磁盘访问权限时，搜索结果的第 2 行；
+  /// 露过一次就不再出）。这台电脑自己的状态，不注册默认值（不跟着导出、同步走）
+  static let launcherSafariAccessHinted = "launcherSafariAccessHinted"
   /// 旧键（第 12 批前每家一个开关，id、键名、当时的默认值）：migrate 里搬到上面两个列表
   static let launcherBookmarksLegacy = [
     ("chrome", "launcherBookmarksChrome", true), ("edge", "launcherBookmarksEdge", false),
@@ -41,6 +55,9 @@ enum Prefs {
   static let launcherPanelPosition = "launcherPanelPosition"
   /// 呼出启动器时搜索框只用英文输入法（Alfred 的 Force Keyboard；离开启动器后恢复）
   static let launcherRomanInput = "launcherRomanInput"
+  /// 启动器路径模式里点过「允许读取」外接盘、网络盘（2026-11-18，PathBrowser）：之后才去读 /Volumes 下的盘（系统可能弹框）。
+  /// 这台电脑自己的，**不注册默认值**（不导出、不同步）
+  static let launcherVolumesAllowed = "launcherVolumesAllowed"
   /// 计算器汇率换算用的那一天的汇率表（ExchangeRates.Table 的 JSON）：取来的缓存，**不注册默认值**（不导出、不同步）
   static let launcherExchangeRates = "launcherExchangeRates"
   /// 计算器汇率换算用过的货币（代码，最近的在前，最多 8 种）：货币候选排前面；这台电脑自己的，**不注册默认值**
@@ -78,7 +95,8 @@ enum Prefs {
   /// 翻译浮窗固定：失焦不隐藏（Esc、⌘W 照样关，体检 A9）
   static let floatingPinned = "floatingPinned"
 
-  /// 普通历史（非收藏 / 片段）保留天数：1 / 7 / 30 / 90 / 365，0 = 永久（体检 A4：只剩这一个旋钮，条数上限的旧键不再读）
+  /// 普通历史（非收藏 / 片段）保留天数：1 / 7 / 30 / 90 / 365，0 = 永久（体检 A4：只剩这一个旋钮，条数上限的旧键不再读）。
+  /// 注册的默认 7 天；新装明写成 30 天（seedNewInstall，产品体检 A7）
   static let clipboardRetentionDays = "clipboardHistoryRetentionDays"
   /// 「保留普通历史」的档位（天，0 = 永久）
   static let clipboardRetentionChoices = [1, 7, 30, 90, 365, 0]
@@ -95,6 +113,8 @@ enum Prefs {
   static let clipboardClearOnQuit = "clipboardClearOnExit"
   static let clipboardClearOnLock = "clipboardClearOnLock"
   static let clipboardShowPreview = "clipboardShowPreview"
+  /// 列表里直接显示图片（2026-11-20，默认开）：图片条目画成 64 高的图片行，选中时图在原地长大；关掉 = 24 pt 小方块
+  static let clipboardImageRows = "clipboardImageRows"
   /// 检查器的链接卡联网取网页标题、头图和图标（LinkPreview）
   static let clipboardLinkPreview = "clipboardLinkPreview"
   /// 单击条目直接粘贴（设置 › 剪贴板「面板」，默认关 = 单击选中、双击粘贴）；⌘ 单击、⇧ 单击不看它，照常多选
@@ -134,6 +154,8 @@ enum Prefs {
   static let translateCollapsedServices = "translateCollapsedServices"
   /// 复制即译：复制文本后自动弹出翻译浮窗（不抢键盘）
   static let translateCopyToTranslate = "translateClipboardMonitor"
+  /// 连按两下 ⌘C 才翻（产品体检 N1，默认关）：复制即译关着时，选中后快速按两次 ⌘C 弹出翻译；复制即译开着时每次复制都翻，这一项不起作用
+  static let translateCopyTwice = "translateCopyTwice"
   /// 查单个词时在结果区最上面出系统词典的释义（D4）
   static let translateSystemDictionary = "translateSystemDictionary"
   /// 查单个词时大模型按词典格式回答：读音、词性释义、例句（D4）
@@ -150,9 +172,14 @@ enum Prefs {
   static let translateWordRecording = "translateWordRecording"
   /// 英文单词的发音：us（美音，默认）/ uk（英音）
   static let translateWordAccent = "translateWordAccent"
+  /// 朗读速度（倍数，issue #35）：Speaker.speeds 的四档之一，默认 1（正常）；所有喇叭都按它，真人录音也跟着变
+  static let translateSpeechSpeed = "translateSpeechSpeed"
 
   /// 截图 ⌘S 快速保存的目录（设置 › 截图「快速保存到」选的；「另存为」不改它，体检 A28）；没设 = 系统截屏的存储位置
   nonisolated static let screenshotSaveDirectory = "screenshotSaveDirectory"
+  /// 那个文件夹在访达里的名字（「桌面」）：选的那一刻取了存下（第五轮体检 P2，同 settingsBackupFolderName）。截图工具栏、
+  /// 钉图菜单、截图历史窗口、设置页只读它，不每次去问文件夹（它可能在卡住的网络盘上）。这台电脑自己的状态：不注册默认值
+  nonisolated static let screenshotSaveDirectoryName = "screenshotSaveDirectoryName"
   /// 上次截图的区域（NSStringFromRect，全局坐标）：框选时按 D、或用「截取上次区域」热键
   static let screenshotLastRegion = "screenshotLastRegion"
   /// 每个标注工具上次用的样式（JSON 字典，键是 Annotation.Tool 的 rawValue 字符串）；没存过的工具
@@ -177,6 +204,13 @@ enum Prefs {
   /// 同在访达里拷贝一个文件——只搬文字和文件的跨电脑剪贴板（USB 对拷线的配套软件、有的远程工具）也传得过去。
   /// 读它用 copiesShotAsFile
   static let screenshotCopyAs = "screenshotCopyAs"
+  /// 截图存成 JPG（2026-11-27 产品体检 C6，默认关；设置 › 截图 › 高级）：存储、快速保存、另存为、拖出去、拷贝成文件、
+  /// 共享出去的文件是 JPG（质量 ScreenshotOutput.jpegQuality，透明处铺白）；拷贝成图像照旧是 PNG，截图历史里留的原图不跟。
+  /// 读它用 ScreenshotOutput.Format.current
+  nonisolated static let screenshotSavesJPEG = "screenshotSavesJPEG"
+  /// Retina 屏的截图按 1 倍大小存（产品体检 C6，默认关）：同上那几份 + 拷贝成图像都缩成点的大小（长宽各除以倍率）；
+  /// 截图历史里留的原图不跟
+  nonisolated static let screenshotSavesOneX = "screenshotSavesOneX"
   /// 长截图自动滚动的速度（长截图面板按钮行上面那一行，记住上次；2026-11-04 用户反馈太快；ScrollSpeed 的 rawValue）：
   /// 每秒滚出 0.3 / 0.6 / 1.2 个选区高，normal 是默认
   static let scrollCaptureSpeed = "scrollCaptureSpeed"
@@ -199,6 +233,24 @@ enum Prefs {
   /// 不主动交出网页里的元素，开着时第一次问一个 App 前读一次它的角色，请它打开最轻的一档辅助功能（一直开到它退出）。
   /// 总开关关着时不管它
   static let screenshotFindsWebElements = "screenshotFindsWebElements"
+  /// 窗口截图带阴影（第五轮体检 N1，默认开；设置 › 截图 › 高级）：单击窗口截下、出图时单独截那一扇窗口（四角透明）、
+  /// 四周画上窗口阴影（WindowShot）；关着时照旧按矩形从冻结帧里裁
+  static let screenshotWindowShadow = "screenshotWindowShadow"
+  /// 截图圆角（点，0 = 直角，默认直角，见 screenshotCornerRadiusDefault；2026-11-20 用户：「我想要圆角，截图后图片也有圆角，设置里能调」；设置 › 截图）：
+  /// 框选时的框（悬停、拖动、选中）和截出来的图（拷贝 / 存储 / 钉图，四角透明）都按它；单击的整扇窗口开着阴影时按窗口自己的。
+  /// 录屏、长截图、识字 / 翻译的输入不圆
+  static let screenshotCornerRadius = "screenshotCornerRadius"
+  /// 截图圆角的默认值（点）：直角（2026-11-27 产品体检 A6：系统 ⌘⇧4 截的区域也是直角；圆角会切掉表格、文档四角的字和标注，
+  /// 粘进不认透明的程序四角变黑 / 白）。原来跟系统窗口的圆角（11-20「和苹果统一」：15 上 10、26 起 16）——动过滑块的存着值、
+  /// 不变，没动过的跟着新默认。整扇窗口开着「窗口截图带阴影」时照旧按它量出来的真实圆角（SelectionView.selectionRadius），不读它。
+  /// 全 App 一套、不分系统版本（导出、同步里「没有这一项 = 默认值」）
+  nonisolated static let screenshotCornerRadiusDefault: Double = 0
+  /// 截图圆角能调到多大（点；滑块按 2 一格）
+  nonisolated static let screenshotCornerRadii: ClosedRange<Double> = 0...24
+  /// 延时截图等几秒（第五轮体检 N2，默认 5；设置 › 截图 › 高级）：按「延时截图」后倒数这么久再冻结、进框选。
+  /// 读它用 screenshotDelaySeconds
+  static let screenshotDelay = "screenshotDelay"
+  nonisolated static let screenshotDelayChoices = [5, 10]
   /// 旧键（0.7.0 之前是「留不留常驻缩略图」一个布尔）：migrate 里升成上面那个三选一，关过它的人升级后是「都不要」
   static let screenshotShelfLegacy = "screenshotShelf"
   /// 保留截图历史（2026-10-26 拍板 B3，默认开）：关掉之后不再往历史里记，已经记下的留着（设置里另有「现在清空」）
@@ -219,6 +271,10 @@ enum Prefs {
   static let screenRecordingInProgress = "screenRecordingInProgress"
   /// 正在录的音的文件路径（录音第 5 批，AudioRecorder 开录时写、收尾时删；闪退后同样由 ScreenRecorder.recover 接手）
   static let audioRecordingInProgress = "audioRecordingInProgress"
+  /// 暂停过的录屏 / 录音所有段的路径（数组，issue #48；继续时写、收尾时删）：闪退后 ScreenRecorder.recover 先把它们拼成一个。
+  /// 没有默认值，不进设置导出和同步
+  static let screenRecordingParts = "screenRecordingParts"
+  static let audioRecordingParts = "audioRecordingParts"
   /// 正在压缩的录屏的隐藏临时文件路径（数组；VideoExport.compress 开始时记、做完 / 失败 / 取消时划掉）：启动时还在 =
   /// 上次压到一半退出了，VideoExport.removePartials 删掉那几个文件（第四轮体检 E24）。没有默认值，不进设置导出和同步
   static let compressingFiles = "compressingFiles"
@@ -255,8 +311,11 @@ enum Prefs {
 
   /// 识字后把同一段的换行合成一行（中日文直接连、其它加空格）
   static let ocrJoinLines = "ocrJoinLines"
-  /// 识字模型已经为哪个系统版本编好了（OCR.prepare；存 OCR.systemVersion「27.0.1 (26A434)」，不跟界面语言变）。这台电脑自己的状态：不注册默认值、不跟着导出
-  nonisolated static let ocrPreparedSystem = "ocrPreparedSystem"
+  /// 面板收起两分钟后放掉进程内的识字模型（默认开，同原来；关掉的模型一直留着，开着截图或翻译时启动就在后台预热，
+  /// AppDelegate.warmRecognitionIfKept，PR #39）
+  static let ocrReleaseWhenIdle = "ocrReleaseWhenIdle"
+  /// 0.10.2 及以前记「识字模型为哪个系统版本编好了」的键（PR #42 起改看缓存目录里的标记 OCR.preparationMarker）：migrate 删掉
+  static let ocrPreparedSystemLegacy = "ocrPreparedSystem"
 
   /// 状态屏的状态列表（StatusPreset 数组的 JSON）。**不注册默认值**：没存过 / 解不出 / 为空时用自带的三个
   /// （StatusPreset.load）。照样跟着设置的导出 / 导入和每日备份走——SettingsArchive.kinds 里单独登记（文件里写成一组状态，
@@ -401,6 +460,11 @@ enum Prefs {
   nonisolated static let launchpadUndoGrid = "launchpadUndoGrid"
   /// 认到捏合、却因为系统的捏合手势开着让给了系统的那一下，刘海岛说过没有（第四轮体检 U5，只说一次）。不注册默认值
   nonisolated static let launchpadPinchYieldTold = "launchpadPinchYieldTold"
+  /// 不在启动台网格里的 App（issue #44，2026-11-22）：App 的 id（bundle id，没有的是路径）一行一个，空串 = 都显示。
+  /// 排布时当成没装（LaunchpadLayout 的不变式不用改），搜索里照样搜得到；取消隐藏的接在最后一页末尾（同新装）
+  nonisolated static let launchpadHiddenApps = "launchpadHiddenApps"
+  /// 网格上面多一排常用的 App（issue #44，默认关 = 照 macOS 15 原样）：按系统记的使用（Spotlight 按天）+ 在 Kitty 里打开的次数排
+  nonisolated static let launchpadFrequentRow = "launchpadFrequentRow"
   nonisolated static let launchpadColumnChoices = 5...10
   nonisolated static let launchpadRowChoices = 4...8
   /// 触控板手势（PinchFingers 的 rawValue：off / four / five，默认四指；系统的捏合还开着时我们认到也不打开，
@@ -441,6 +505,23 @@ enum Prefs {
   /// App 快捷键：按住哪个修饰键（ModifierTaps.Key 的 rawValue：command / option / control / shift，默认 command；2026-11-18
   /// 用户要能换）。读它走 AppShortcuts.holdKey，认不出的按 ⌘。跟着导出、同步
   nonisolated static let appShortcutsHoldKey = "appShortcutsHoldKey"
+  /// 键位映射插件（PR #43）：每把键盘的规则（KeyRemapping.Profile 数组的 JSON，键盘按「厂商:产品:连接方式:序列号」认）。
+  /// 跟着这台 Mac 接的键盘走，**不注册默认值**：不跟着导出 / 导入、同步走（别人给的设置文件不该能改你的键）；没存过 = 没有规则
+  nonisolated static let keyRemappingRules = "keyRemappingRules"
+  /// 触控板手势插件（issue #59）：九种手势各绑了什么，一行一种「4.tap=action:clipboard」（TrackpadGestureBindings；默认四指轻点
+  /// 是剪贴板历史，拍板 B5）。跟着导出、同步（绑什么和这台有没有触控板无关；插件添加没添加只在这台，Feature.syncsAddition）
+  nonisolated static let trackpadGestureBindings = "trackpadGestureBindings"
+  /// 触控板手势的边缘滑动（issue #59 E1，2026-11-30）：四条边各四个键，「trackpadEdgeLeft」（做什么，EdgeEffect 的原始值，默认 off）、
+  /// 「trackpadEdgeLeftStep」（每步多远，归一化，0 = 跟着动作的默认）、「…Haptics」（触感，EdgeHaptics，默认 layered）、「…Fine」
+  /// （细调，默认关）；键名在 FingerGesture.Edge.effectKey 那几个（TrackpadGestures/EdgeSlides.swift），默认值下面 defaults 里一起注册。
+  /// 跟着导出；「做什么」那四个留在本机不同步（SettingsSync.localKeys：要这台的辅助功能授权、跟这台有没有触控板有关），
+  /// 每步、触感、细调照常同步
+  nonisolated static let trackpadEdge = "trackpadEdge"
+  /// 片段展开（剪贴板的一项，2026-11-22；11-24 用户：不做成插件）：打关键词展开片段（默认开：没有片段设关键词时根本不听键盘），
+  /// 在这些 App 里不展开（bundle id 的数组，默认同剪贴板「不记录」的那几个密码管理器和钥匙串访问、「密码」；密码框不用放进来，
+  /// 系统本来就不让看按键）。都跟着导出、同步
+  nonisolated static let clipboardSnippetExpand = "clipboardSnippetExpand"
+  nonisolated static let clipboardSnippetExcluded = "clipboardSnippetExcluded"
 
   /// 访达右键（第十一族，2026-11-08，FinderLink）：扩展把动作交过来时带的凭证（App 第一次启动时生成，FinderLink.ensureKey；
   /// 扩展从 App 的偏好里读）。这台电脑自己的、**不注册默认值**：不跟着导出 / 导入、同步走
@@ -452,6 +533,9 @@ enum Prefs {
   /// 访达右键把我们的项都收进一个「Kitty Tools ▸」子菜单（默认关、平铺在第一层；设置 › 访达右键，2026-11-08 用户同意的建议）。
   /// 扩展读同一个键，键名和默认值在 KittyToolsFinder/FinderMenu 里抄了一份
   nonisolated static let finderMenuGrouped = "finderMenuGrouped"
+  /// 访达里用 ⌘X 剪切、⌘V 移动（FinderMenu/FinderKeys.swift，issue #33，2026-11-18）：没存过 = 关；要「辅助功能」授权。
+  /// 只有 App 读。跟着这台 Mac 的授权走：**不注册默认值**——不导出、不同步（同 islandKeyLevels）
+  static let finderMenuKeys = "finderMenuKeys"
   /// 访达右键压缩时另外跳过的名字（设置 › 访达右键「压缩时跳过」，2026-11-13 拍板 Z1）：逗号隔开，* ? 通配，只认名字不认路径，
   /// 默认空 = 和原来一样（Mac 杂文件照旧总跳过）。只有 App 读，扩展不读；注册了默认值，跟着导出、同步（Z4）
   nonisolated static let finderCompressSkip = "finderCompressSkip"
@@ -476,10 +560,18 @@ enum Prefs {
   nonisolated static let finderTemporaries = "finderTemporaries"
   /// 访达右键「新建文件 ▸ 自定义后缀…」上次填的后缀（框里先填好它）。这台电脑自己的、不注册默认值
   nonisolated static let finderLastSuffix = "finderLastSuffix"
+  /// 访达右键「压缩为 ▸ 其他格式和选项…」上次选的格式（Archives.Format 的 rawValue）、级别（Archives.Level 的 rawValue）、
+  /// 分别压缩每一项（2026-11-25 格式扩充第 2 批）。框里的界面状态，同 finderLastSuffix：这台电脑自己的、不注册默认值
+  nonisolated static let finderCompressFormat = "finderCompressFormat"
+  nonisolated static let finderCompressLevel = "finderCompressLevel"
+  nonisolated static let finderCompressSeparately = "finderCompressSeparately"
 
   /// 看过的版本号：没有 = 首次安装（打开欢迎引导），和当前不同 = 刚更新（刘海岛「已更新到 x」+ 本版摘要，不开设置窗，体检 A29）。
   /// 首次安装时**引导走完才记**（点「开始使用」或关掉引导；第四轮体检 E1）：中途退出（授权屏幕录制后系统要求重开）下次接着开
   nonisolated static let lastSeenVersion = "lastSeenVersion"
+  /// 新装时按这台的键盘布局替用户空着的默认快捷键（HotKeyAction 的 rawValue 列表；第五轮体检 E9，HotKeyAction.seedNewInstall）：
+  /// 没存过 `hotkey.<动作>` 的当没设。跟着这台 Mac 的布局走：不注册默认值（不导出、不同步）
+  nonisolated static let hotkeysWithheld = "hotkeysWithheld"
   /// 欢迎引导做到了第几屏（OnboardingView.Screen 的 rawValue）：没走完就退出、下次接着开时从哪一屏起（E1）；走完删掉。
   /// 这台电脑自己的状态，不注册默认值
   nonisolated static let onboardingScreen = "onboardingScreen"
@@ -501,6 +593,15 @@ enum Prefs {
   static let updateSkippedVersion = "updateSkippedVersion"
   /// 发现新版本就在后台下载好，退出时装上（X11，默认开）
   static let updateInstallOnQuit = "updateInstallOnQuit"
+  /// 抢先体验（2026-11-27 产品体检 P1，默认关）：更新检查也认 GitHub 上的预发布。用户的选择，注册默认值、跟着导出和同步走
+  /// （同「自动检查更新」）
+  static let updateEarlyAccess = "updateEarlyAccess"
+  /// 上次看崩溃报告的时刻（Date，产品体检 P2，CrashReport）：比它新的本 App 的报告才问「反馈」。这台电脑自己的状态，不注册默认值；
+  /// 没有 = 还没看过，这次只记时间不问（不把装之前的旧报告翻出来）
+  static let crashReportsCheckedAt = "crashReportsCheckedAt"
+  /// 上一次更新清单先回来的那个站（Updater.Site 的 rawValue，2026-11-25 GitCode 国内分发）：「打开发布页」、动画表情包先找它。
+  /// 跟着这台电脑的网络走：不注册默认值（不导出、不同步），没有 = GitHub
+  nonisolated static let updateSite = "updateSite"
   /// 设置窗上次看的页（SettingsPage.rawValue）
   static let settingsPage = "settingsPage"
   /// 设置侧栏收起了哪几组（SettingsPage.SidebarSection 的 rawValue，换行隔开；0.9.0 及以前存的是中文组标题，读时照样认；SettingsRoot）。这台电脑自己的界面状态：不注册默认值、不导出不同步
@@ -530,9 +631,9 @@ enum Prefs {
   /// 整点响一声、日程开始时响一声（2026-11-17 照 Alcove，「日程」一节，默认关；Shell/Chime.swift）
   static let islandHourlyChime = "islandHourlyChime"
   static let islandEventChime = "islandEventChime"
-  /// 截图、录屏里不出现刘海岛（2026-11-17 照 Alcove，默认关）
+  /// 截图、录屏里不出现刘海岛（2026-11-17 照 Alcove，默认关；设置 › 通用「提示」，2026-11-27 产品体检 D4 起不随刘海岛插件）
   static let islandHidesFromCapture = "islandHidesFromCapture"
-  /// 2026-11-17 第 4 批（照 Alcove 能调，默认同原来）：提示停多久（Island.DwellLength 的 rawValue）、停在刘海上多久展开（秒）、
+  /// 2026-11-17 第 4 批（照 Alcove 能调，默认同原来）：提示停多久（Island.DwellLength 的 rawValue；设置 › 通用「提示」，产品体检 D4）、停在刘海上多久展开（秒）、
   /// 音量 / 亮度那一行停多久（秒）、细条用强调色、细条旁写百分比、正在用放歌的 App 时刘海两边不显示正在播放
   static let islandNoticeLength = "islandNoticeLength"
   static let islandHoverDelay = "islandHoverDelay"
@@ -549,7 +650,7 @@ enum Prefs {
   static let islandHiddenCalendars = "islandHiddenCalendars"
   /// 刘海屏上的岛描一圈细边（2026-11-17 第 7 批，照 Alcove 的对比描边，默认关）
   static let islandOutlined = "islandOutlined"
-  /// 2026-11-18 最后一批（照 Alcove，默认关 / 同原来）：前台 App 全屏时藏起刘海岛、正在播放的颜色（Island.MediaColor 的
+  /// 2026-11-18 最后一批（照 Alcove，默认关 / 同原来）：前台 App 全屏时藏起刘海岛（设置 › 通用「提示」，产品体检 D4 起不随插件、每块屏都认）、正在播放的颜色（Island.MediaColor 的
   /// rawValue：封面的颜色 / 强调色 / 白色）、播放卡片上「音乐」的收藏按钮（默认开，只在放「音乐」时出）
   static let islandHidesInFullScreen = "islandHidesInFullScreen"
   static let islandMediaColor = "islandMediaColor"
@@ -600,6 +701,28 @@ enum Prefs {
 
   static func registerDefaults() { UserDefaults.standard.register(defaults: defaults) }
 
+  /// 新装才明写的几项（2026-11-27 产品体检 A7、C2；时机、条件同 Feature.seedNewInstall：registerDefaults 之前，没看过任何一版、
+  /// 引导也没开过，只补没存过的）。注册的默认值不动——导出、同步里「没有这一项 = 默认值」，各台不同会把没动过的设置悄悄换掉；
+  /// 升级上来的不碰：
+  /// - 剪贴板普通历史留 30 天（注册的 7 天是迁移期沿用的一周；「上周复制的那段找不到了」是剪贴板工具最常见的失望）；
+  /// - 书签开 Chrome + 系统默认浏览器那一家（defaultBrowser：Browsers.all 里的 id；认不出、就是 Chrome 的不写）。Chrome 留着：
+  ///   Arc 的 Bookmarks 常常是空的（Browsers.all 的 ponytail），只开它会什么都搜不到；这台先开同步、老 Mac 后加入时也不会把
+  ///   老 Mac 的 Chrome 书签关掉。Safari 要完全磁盘访问权限，没给时启动器里提示一次（LauncherModel.safariAccessItem）。
+  ///   只在新装时问一次默认浏览器
+  static func seedNewInstall(
+    _ defaults: UserDefaults = .standard, domainName: String? = Bundle.main.bundleIdentifier,
+    defaultBrowser: () -> String? = { Browsers.defaultBrowser()?.id }
+  ) {
+    let stored = domainName.flatMap(defaults.persistentDomain(forName:)) ?? [:]
+    guard stored[lastSeenVersion] == nil, stored[onboardingScreen] == nil else { return }
+    if stored[clipboardRetentionDays] == nil { defaults.set(30, forKey: clipboardRetentionDays) }
+    if stored[launcherBrowserBookmarks] == nil, let id = defaultBrowser(), id != defaultBookmarkIDs
+    {
+      defaults.set(
+        Browsers.setting(id, on: true, in: defaultBookmarkIDs), forKey: launcherBrowserBookmarks)
+    }
+  }
+
   /// 各项设置的默认值（registerDefaults 注册的就是它）
   static var defaults: [String: Any] {
     [
@@ -608,6 +731,11 @@ enum Prefs {
       statusItemVisible: true,
       dockIconOnTahoe: true,
       statusItemStyle: StatusItem.IconStyle.template.rawValue,
+      homeOrder: "",
+      homeHidden: "",
+      homeGrouped: true,
+      homeIconStyle: Home.IconStyle.color.rawValue,
+      homeCommands: "",
       clipboardHideOnUnfocus: true,
       launcherBrowserBookmarks: defaultBookmarkIDs,
       launcherBrowserHistory: "",
@@ -624,6 +752,8 @@ enum Prefs {
       launchpadColumns: 7,
       launchpadRows: 5,
       launchpadLayout: "",
+      launchpadHiddenApps: "",
+      launchpadFrequentRow: false,
       launchpadPinchGesture: PinchFingers.four.rawValue,
       launchpadPinchSense: PinchRecognizer.Sensitivity.standard.rawValue,
       launchpadCorner: LaunchpadCornerOption.off.rawValue,
@@ -639,11 +769,15 @@ enum Prefs {
       appShortcutsHold: true,
       appShortcutsDelay: 1000,
       appShortcutsHoldKey: ModifierTaps.Key.command.rawValue,
+      trackpadGestureBindings: TrackpadGestureBindings.defaultText,
+      clipboardSnippetExpand: true,
+      clipboardSnippetExcluded: ClipboardFilter.defaultExcluded,
       finderOpenWithApps: finderOpenWithDefault,
       panelSqueezeEntrance: false,
       floatingPinned: false,
       updateAutoCheck: true,
       updateInstallOnQuit: true,
+      updateEarlyAccess: false,
       clipboardRetentionDays: 7,
       clipboardImageBudgetMB: 512,
       clipboardExcludedBundleIDs: ClipboardFilter.defaultExcluded,
@@ -653,6 +787,7 @@ enum Prefs {
       clipboardClearOnQuit: false,
       clipboardClearOnLock: false,
       clipboardShowPreview: true,
+      clipboardImageRows: true,
       clipboardLinkPreview: true,
       clipboardPasteOnClick: false,
       clipboardPanelPosition: "top",
@@ -667,19 +802,24 @@ enum Prefs {
       translateHistoryLimit: 5000,
       translatePanelPosition: "top",
       translateCopyToTranslate: false,
+      translateCopyTwice: false,
       translateSystemDictionary: true,
       translateWordMode: true,
       translateWordRecording: true,
       translateWordAccent: "us",
+      translateSpeechSpeed: 1.0,
       translateFontScale: 1.0,
       translateCollapsedServices: "",
       ocrJoinLines: false,
+      ocrReleaseWhenIdle: true,
       screenshotShutterSound: true,
       screenshotCursor: false,
       captureHideDesktopIcons: false,
       screenshotPlacement: ShotPlacement.corner.rawValue,
       screenshotToolbarAlign: "right",
       screenshotCopyAs: "image",
+      screenshotSavesJPEG: false,
+      screenshotSavesOneX: false,
       scrollCaptureSpeed: ScrollSpeed.normal.rawValue,
       screenshotKeepsColors: false,
       screenshotShowsHint: true,
@@ -687,6 +827,9 @@ enum Prefs {
       screenshotLoupe: Loupe.full.rawValue,
       screenshotFindsElements: false,
       screenshotFindsWebElements: false,
+      screenshotWindowShadow: true,
+      screenshotCornerRadius: screenshotCornerRadiusDefault,
+      screenshotDelay: 5,
       shotHistory: true,
       shotHistoryDays: 30,
       shotHistoryMegabytes: 2 * 1024,
@@ -769,6 +912,7 @@ enum Prefs {
       .merging(FinderMenuItem.allCases.map { ($0.prefsKey, $0.defaultOn as Any) }) { current, _ in
         current
       }
+      .merging(EdgeSlide.defaults) { current, _ in current }
   }
 
   /// 截图工具栏贴选区右边（screenshotToolbarAlign 不是 center 都算靠右：没存过、认不出来按默认）
@@ -779,6 +923,12 @@ enum Prefs {
   /// 截图拷贝成 PNG 文件（screenshotCopyAs 是 file；没存过、认不出来按默认的图像）
   static func copiesShotAsFile(_ defaults: UserDefaults = .standard) -> Bool {
     defaults.string(forKey: screenshotCopyAs) == "file"
+  }
+
+  /// 延时截图等几秒（screenshotDelay 是导入、同步来的，不信它：不是 5 / 10 按默认 5）
+  static func screenshotDelaySeconds(_ defaults: UserDefaults = .standard) -> Int {
+    let stored = defaults.integer(forKey: screenshotDelay)
+    return screenshotDelayChoices.contains(stored) ? stored : 5
   }
 
   /// 截完图放哪（2026-10-26 晾衣绳拍板 B1）：右下角的常驻缩略图 / 挂到晾衣绳上 / 都不要（只进历史）。
@@ -857,7 +1007,7 @@ enum Prefs {
   /// 保留天数不在新档位里的（旧的 3 / 14 天）挪到下一档，免得弹出菜单显示空白（体检 A4）；
   /// 翻译历史保留条数同理（旧的 100–2000 挪到 1000 / 5000，体检 A18）；
   /// 浏览器书签 / 历史的每家一个开关搬进两个 id 列表（第 12 批，只在新键没存过、旧键改过时，删掉旧键）；
-  /// 去掉了的「标签倾斜」开关（notesDeckTiltLegacy）存过的值删掉；
+  /// 去掉了的「标签倾斜」开关（notesDeckTiltLegacy）、识字模型准备好的系统版本（ocrPreparedSystemLegacy）存过的值删掉；
   /// 启动台原来的总开关 launchpadEnabled 挪进功能开关 feature.launchpad（只在新键没存过时，删掉旧键）；
   /// 常驻缩略图的布尔开关 screenshotShelf 升成「截完图放哪」三选一（晾衣绳拍板 B1，只在新键没存过、旧键关着时）；
   /// 截图历史的上限从旧键（字节）换进新键（MB，只在新键没存过时；0 照旧是不限），删掉旧键
@@ -888,6 +1038,7 @@ enum Prefs {
     }
     defaults.removeObject(forKey: shotHistoryBytesLegacy)
     defaults.removeObject(forKey: notesDeckTiltLegacy)
+    defaults.removeObject(forKey: ocrPreparedSystemLegacy)
     let launchpad = Feature.launchpad.prefsKey
     if domain[launchpad] == nil, let old = domain[launchpadEnabledLegacy] as? Bool {
       defaults.set(old, forKey: launchpad)

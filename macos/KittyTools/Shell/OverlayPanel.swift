@@ -2,7 +2,7 @@
 // 显示只 orderFrontRegardless + makeKey，永远不调 NSApp.activate：前台 App 保持不变，
 // 粘贴时发的 ⌘V、划词时发的 ⌘C 才会落到它身上。
 // 外观是 Whisker 的 Panel 皮肤（mac-whisker §2）：无边框、16 pt 连续圆角（maskImage 裁，系统阴影跟着走）+ 描边
-// （macOS 26 起换成液态玻璃 NSGlassEffectView，不画描边）；
+// （macOS 26 起换成液态玻璃 NSGlassEffectView，不画描边，玻璃里垫一层 Style.panelUnderlay）；
 // 出现时淡入 + 内容下落 6 pt，用户关掉时一块替身在原位淡出（真窗口立刻收走，键盘马上回到原 App；不用系统的窗口淡出，
 // 它会泛白，见 fadeOutStandIn），高度可带动画伸缩。
 // ⌘Y 放大预览用 zoom / unzoom：从检查器卡片的位置长出来、缩回去。剪贴板、启动器、翻译浮窗可选「挤压入场」（设置 › 通用「动效」，squeezesIn）。
@@ -148,7 +148,7 @@ final class OverlayPanel: NSPanel {
       // 液态玻璃：圆角交给玻璃（不用 maskImage、PanelRim 不画），内容进它的 contentView（玻璃用 Auto Layout 撑满）
       // 图层按同一个圆角再裁一遍（macOS 27 当 key 时圆角外的黑边，见 NSGlassEffectView.clipped）
       let glass = NSGlassEffectView.clipped(cornerRadius: Style.Radius.panel)
-      let background = NSView()
+      let background = GlassUnderlay()  // 垫一层底：玻璃「透明」时字压不住背后（Style.panelUnderlay）
       background.autoresizingMask = [.width, .height]  // 自动缩放掩码和玻璃撑满它的约束一致、不打架
       glass.contentView = background
       return (glass, background)
@@ -225,6 +225,14 @@ final class OverlayPanel: NSPanel {
 
   /// 现在粘得进哪个文本视图（记着的窗口在屏上、第一响应者是能编辑的 NSTextView）；nil = 照旧发给前台 App
   func pasteTarget() -> NSTextView? { Paster.pasteTarget(in: pasteTargetWindow) }
+
+  /// 屏外预排（2026-11-23 美化与提速 P7）：开机闲下来以后先把 SwiftUI 的树建好、排一遍，第一次呼出就不用当场做。
+  /// **不显示**：不 orderFront、不 makeKey、不装鼠标监听，窗口还是 defer 着的（窗口服务器那边的窗口第一次 order 时才建）。
+  /// 只排版、不画：屏外先画一遍（displayIfNeeded）实测不省第一次呼出的时间（窗口第一次上屏时照样重画），白花 CPU。开着时什么都不做
+  func prewarm() {
+    guard !isVisible else { return }
+    contentView?.layoutSubtreeIfNeeded()
+  }
 
   /// makingKey = false：只露出来、不抢键盘（复制即译），此时靠点外关闭。
   /// anchor：新出现时放在这一点（鼠标位置）的右下 12 pt（翻译浮窗、剪贴板面板、启动器「跟随鼠标」）；已经开着就不挪。
@@ -337,6 +345,7 @@ final class OverlayPanel: NSPanel {
   func hide() {
     endSqueeze()
     guard isVisible else { return }
+    Island.cancelSettled()
     saveFrameIfMoved()
     showGeneration += 1
     animationBehavior = .none
@@ -360,6 +369,7 @@ final class OverlayPanel: NSPanel {
     endSqueeze()
     guard isVisible else { return }
     let returnTo = byKeyboard ? pasteTarget()?.window : nil
+    Island.cancelSettled()  // 键盘换选中时排着要念的那一行不念了（A1）
     saveFrameIfMoved()
     showGeneration += 1
     lastDismiss = CACurrentMediaTime()
@@ -577,22 +587,22 @@ final class OverlayPanel: NSPanel {
     guard event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command else {
       return false
     }
-    // ⌘W 关闭（各浮层都认，固定着也关：固定只管点别处不收起）。本 App 不激活，主菜单的「关闭」收不到
-    if Int(event.keyCode) == kVK_ANSI_W {
+    // ⌘W 关闭（各浮层都认，固定着也关：固定只管点别处不收起）。本 App 不激活，主菜单的「关闭」收不到。
+    // 字母、标点按打出来的字认（E2：法语键盘上印着 W 的键在美式的 Z 位置），同下面的编辑键
+    if event.typedKeyCode == kVK_ANSI_W {
       dismiss()
       return true
     }
     // 浮层不激活本 App，主菜单的 ⌘C / ⌘V 等不一定收得到：直接发给当前输入框
-    guard let action = Self.editActions[event.charactersIgnoringModifiers?.lowercased() ?? ""]
-    else { return false }
+    guard let action = Self.editActions[event.typedKeyCode] else { return false }
     return Self.sendEditAction(action, from: self)
   }
 
-  /// 截图里输入文字时也用它（同样不激活本 App）
-  static let editActions: [String: Selector] = [
-    "x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)),
-    "v": #selector(NSText.paste(_:)), "a": #selector(NSText.selectAll(_:)),
-    "z": Selector(("undo:")),
+  /// 截图里输入文字时也用它（同样不激活本 App）。键是 NSEvent.typedKeyCode（按打出来的字认，E2）
+  static let editActions: [Int: Selector] = [
+    kVK_ANSI_X: #selector(NSText.cut(_:)), kVK_ANSI_C: #selector(NSText.copy(_:)),
+    kVK_ANSI_V: #selector(NSText.paste(_:)), kVK_ANSI_A: #selector(NSText.selectAll(_:)),
+    kVK_ANSI_Z: Selector(("undo:")),
   ]
 
   /// ⌘Z 撤销 / ⇧⌘Z 重做**焦点所在的输入框**里打的字（NSWindow.undoFocusedText：直接动它登记撤销的那个栈，
@@ -601,7 +611,7 @@ final class OverlayPanel: NSPanel {
   static func undoRedo(_ event: NSEvent, in window: NSWindow) -> Bool? {
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
     guard flags == .command || flags == [.command, .shift],
-      event.charactersIgnoringModifiers?.lowercased() == "z", window.firstResponder is NSTextView
+      event.typedKeyCode == kVK_ANSI_Z, window.firstResponder is NSTextView
     else { return nil }
     return window.undoFocusedText(redo: flags != .command)
   }
@@ -702,7 +712,7 @@ final class OverlayPanel: NSPanel {
     }
     // 挂在图标下面时用图标所在的那块屏（键盘、旁白点开的，鼠标不一定在那儿）
     let point = below.map { NSPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
-    let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
+    let screen = NSScreen.containing(point) ?? NSScreen.main
     guard let visible = screen?.visibleFrame else { return }
     defer { placed = (NSPoint(x: frame.minX, y: frame.maxY), frame.width) }
     if let below {
@@ -907,6 +917,26 @@ private struct PanelRoot<Content: View>: View {
   }
 }
 
+/// macOS 26 起面板玻璃 contentView 里放内容的那一层，自己铺一层 Style.panelUnderlay（2026-11-23 美化 V1）。
+/// 颜色在 updateLayer 里按这块视图的外观解析（外观变了 AppKit 会再调；「降低透明度」开关变了自己盯着通知重画）
+private final class GlassUnderlay: NSView {
+  override var wantsUpdateLayer: Bool { true }
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(displayOptionsChanged),
+      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func updateLayer() { layer?.backgroundColor = Style.panelUnderlay.cgColor }
+
+  @objc private func displayOptionsChanged() { needsDisplay = true }
+}
+
 /// 无边框窗口的拖边：左右改宽度（夹在 minSize / maxSize 之间，另一边不动），下边改「最高多高」（W2，顶边不动、
 /// 夹在 heightRange 里，松手交给 heightDragged）。本 App 不激活，光标矩形不生效：用 activeAlways 的追踪区手动设光标
 private final class ResizeEdge: NSView {
@@ -1068,4 +1098,22 @@ extension NSWindow {
     if view.textLayoutManager != nil { view.didChangeText() }
     return true
   }
+}
+
+extension NSScreen {
+  /// 含 point（屏幕坐标）的是 frames 里的第几块。**含上边**（NSMouseInRect）：光标在屏幕最上一行时 y 正好等于 frame.maxY，
+  /// frame.contains 不算——第五轮体检 H4：录音那两处这样漏了最上一行，控制条可能出在别的屏上。面板、遮罩、录音条要摆在
+  /// 「鼠标所在的屏」上的都走这里（原来十来份各写各的）。纯函数，配单测
+  nonisolated static func index(containing point: CGPoint, in frames: [CGRect]) -> Int? {
+    frames.firstIndex { NSMouseInRect(point, $0, false) }
+  }
+
+  /// 含 point（屏幕坐标）的那块屏
+  static func containing(_ point: CGPoint) -> NSScreen? {
+    let screens = screens
+    return index(containing: point, in: screens.map(\.frame)).map { screens[$0] }
+  }
+
+  /// 鼠标所在的那块屏；哪块都不在（拔屏的那一瞬）给主屏
+  static var underMouse: NSScreen? { containing(NSEvent.mouseLocation) ?? main }
 }

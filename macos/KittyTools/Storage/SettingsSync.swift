@@ -28,7 +28,8 @@ import Foundation
   /// 留在本机、不同步的偏好键
   static let localKeys = Set([
     Prefs.launchpadColumns, Prefs.launchpadRows, Prefs.launchpadPinchGesture,
-    Prefs.launchpadPinchSense, Prefs.launchpadCorner,
+    Prefs.launchpadPinchSense, Prefs.launchpadCorner, Prefs.launchpadHiddenApps,
+    Prefs.launchpadFrequentRow,
     Prefs.screenRecordMicrophone, Prefs.audioRecordSource, Prefs.screenRecordShowsKeys,
     Prefs.notesDeckDisplay,
     // 平滑滚动：反不反向跟着这台 Mac 接的鼠标（另一台可能只有触控板；添没添加见 Feature.syncsAddition）
@@ -42,6 +43,9 @@ import Foundation
     // 另走一类（ReminderSync）
     Prefs.reminders,
   ])
+  // 触控板手势四条边做什么跟着这台 Mac：要这台的辅助功能授权、跟这台有没有触控板有关（同 smoothScroll 的反向；每步多远、触感、
+  // 细调照常同步，绑的手势照常同步）
+  .union(FingerGesture.Edge.allCases.map(\.effectKey))
   // 插件的添加状态只在这台的（启动台、程序坞预览、访达右键、睡眠关蓝牙：要这台给授权、跟这台的屏幕和触控板有关），
   // 插件自己声明（Feature.syncsAddition，插件页改版 F2；原来在这里一个个点名）
   .union(Feature.plugins.filter { !$0.syncsAddition }.map(\.prefsKey))
@@ -168,7 +172,11 @@ import Foundation
   func recordChanges() {
     pending = false
     let own = ownValues()
-    let changed = Set(own.keys).union(known.keys).filter { own[$0] != known[$0] }
+    // 按字节比（同 same）：String 的 == 按 Unicode 等价，只换了写法（NFC / NFD）的会被当成没改、不记时刻
+    let changed = Set(own.keys).union(known.keys).filter {
+      guard let mine = own[$0], let seen = known[$0] else { return true }
+      return !SyncRecords.sameBytes(mine, seen)
+    }
     known = own
     guard !changed.isEmpty else { return }
     // 下面写的两项是自己的账，不再引起一次比较

@@ -2,7 +2,8 @@
 // 手柄调整与平移、上次区域落到哪块屏、放大镜取色（sRGB、y 方向）、快速保存不覆盖，以及 Vision 识别多语种
 // （锁住 §11 #21：写死一组语言、或给语言提示时，混排图里日文假名、韩文、俄文会丢）；
 // 钉住剪贴板里的图（第二轮体检 F1）：从剪贴板取图、解码、钉在哪（用临时的具名剪贴板，不碰系统剪贴板）；
-// 截图拷贝为 PNG 文件（2026-11-06）：偏好、那份文件放哪叫什么、换日删哪些。
+// 截图拷贝为 PNG 文件（2026-11-06）：偏好、那份文件放哪叫什么、换日删哪些；
+// 存出去的文件存成 JPG、Retina 屏按 1 倍（产品体检 C6，ScreenshotOutput.Format）。
 
 import AppKit
 import CoreImage.CIFilterBuiltins
@@ -319,6 +320,36 @@ struct ScreenshotTests {
     #expect(recorded == [1, 2, 3, 4, 5, 6, 20, 21, 22, 23, 24, 25, 26])
   }
 
+  /// 长截图照拍的自家窗口（2026-11-20：以前整个本 App 都滤掉，长截图拍不到设置窗）：设置窗、全部便签、截图历史这类普通窗口、
+  /// 它们的 sheet、选文件 / 另存为框，和挂在上面的确认框、弹出框照拍；浮层（连同挂在它上面的）、钉图、浮动便签、那叠、
+  /// 长截图自己的面板和边框、状态栏层级的都不拍
+  @Test func scrolledOwnWindowsAreOrdinaryWindows() {
+    func window(
+      _ id: CGWindowID, _ className: String, level: NSWindow.Level = .normal,
+      parent: CGWindowID? = nil
+    ) -> ScreenCapture.OwnWindow {
+      ScreenCapture.OwnWindow(
+        id: id, className: className, level: level.rawValue, isVisible: true, alpha: 1,
+        parent: parent)
+    }
+    let kept = ScreenCapture.scrolledOwnWindows([
+      window(1, "NSWindow"),  // 设置窗 / 全部便签 / 截图历史
+      window(2, "SheetPresentationWindow"),  // 设置窗上的引导、速查表
+      window(3, "_NSAlertPanel", parent: 1),  // 设置窗里的确认框
+      window(4, "_NSPopoverWindow", parent: 2),
+      window(5, "NSSavePanel", level: .modalPanel),
+      window(10, "OverlayPanel", level: .floating),  // 固定着的剪贴板面板
+      window(11, "_NSAlertPanel", level: .floating, parent: 10),
+      window(12, "PinPanel", level: .floating),  // 压在选区上时淡到 0.3 让开
+      window(13, "NoteFloatPanel", level: .floating),
+      window(14, "NoteDeckPanel", level: .floating),
+      window(15, "ScrollCapturePanel", level: .floating),
+      window(16, "NSPanel", level: .statusBar),  // 选区边框
+      window(17, "NSStatusBarWindow", level: .statusBar),
+    ])
+    #expect(kept == [1, 2, 3, 4, 5])
+  }
+
   /// 截图遮罩开着时浮层不因失焦 / 点击收起；遮罩收起（orderOut）后照常。
   /// 遮罩放在屏外 (-20000, -20000) 只 orderFront、不 makeKey：不遮屏、不抢键盘
   @Test func selectionOverlayKeepsPanelsOpen() throws {
@@ -450,7 +481,7 @@ struct ScreenshotTests {
 
     // 拷成文件那一份放哪：拖出目录里每次一个新子文件夹（拖进废纸篓许可那一条认得它），名字照快速保存或用给的
     let named = ScreenshotOutput.copyFileURL(name: "截图 2026-11-06 14.03.22.png")
-    let fresh = ScreenshotOutput.copyFileURL(name: nil)
+    let fresh = ScreenshotOutput.copyFileURL(name: nil, format: .init())
     defer {
       for url in [named, fresh] {
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
@@ -475,7 +506,8 @@ struct ScreenshotTests {
     let image = try #require(context.makeImage())
     let pasteboard = NSPasteboard(name: .init("kitty-test-offer-\(UUID().uuidString)"))
     defer { pasteboard.releaseGlobally() }
-    let offer = ScreenshotOutput.FileOffer(url: named, source: .image(image, scale: 2))
+    let offer = ScreenshotOutput.FileOffer(
+      url: named, source: .image(image, scale: 2), format: .init())
     let item = NSPasteboardItem()
     item.setDataProvider(offer, forTypes: [.fileURL])
     pasteboard.clearContents()
@@ -489,7 +521,7 @@ struct ScreenshotTests {
     #expect(try Data(contentsOf: named) == written)
     // 后台先编好：写的就是这一份
     let png = Data([0x89, 0x50, 0x4E, 0x47])
-    let early = ScreenshotOutput.FileOffer(url: fresh, source: .png(png))
+    let early = ScreenshotOutput.FileOffer(url: fresh, source: .png(png), format: .init())
     #expect(await early.fulfill(png))
     #expect(try Data(contentsOf: fresh) == png)
 
@@ -503,6 +535,81 @@ struct ScreenshotTests {
         (future, now.addingTimeInterval(3600)),
       ], now: now)
     #expect(stale == [old])
+  }
+
+  /// 存出去的文件（产品体检 C6）：默认原样给回那份 PNG；1 倍长宽按倍率缩、DPI 写 72；JPG 是 JPEG、透明处铺白、DPI 照倍率；
+  /// 文件名换扩展名；两项默认关；读偏好用临时偏好域
+  @Test func outputFormat() throws {
+    // 16 × 8 像素、倍率 2：左半红、右半透明
+    let context = try #require(
+      CGContext(
+        data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    let image = try #require(context.makeImage())
+    let png = try #require(ScreenshotOutput.encode(image, scale: 2))
+    #expect(ScreenshotOutput.exported(png, as: .init()) == png)
+
+    func read(_ data: Data) throws -> (type: String?, image: CGImage, dpi: Double?) {
+      let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+      return (
+        CGImageSourceGetType(source) as String?,
+        try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)),
+        properties?[kCGImagePropertyDPIWidth] as? Double
+      )
+    }
+    // 1 倍：8 × 4、72 DPI，照旧是 PNG、透明的还透明
+    let small = try read(try #require(ScreenshotOutput.exported(png, as: .init(oneX: true))))
+    #expect(small.type == UTType.png.identifier)
+    #expect(small.image.width == 8 && small.image.height == 4 && small.dpi == 72)
+    #expect(small.image.alphaInfo != .none && small.image.alphaInfo != .noneSkipLast)
+    // JPG：原大小、144 DPI；右半透明处是白的（不是黑的）、左半还是红的
+    let jpeg = try read(
+      try #require(ScreenshotOutput.encode(image, scale: 2, as: .init(jpeg: true))))
+    #expect(jpeg.type == UTType.jpeg.identifier)
+    #expect(jpeg.image.width == 16 && jpeg.image.height == 8 && jpeg.dpi == 144)
+    let rgba = try #require(
+      CGContext(
+        data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 64,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    rgba.draw(jpeg.image, in: CGRect(x: 0, y: 0, width: 16, height: 8))
+    let bytes = try #require(rgba.data).assumingMemoryBound(to: UInt8.self)
+    let right = (0..<3).map { Int(bytes[4 * 64 + 15 * 4 + $0]) }  // 第 4 行最右一格
+    let left = (0..<3).map { Int(bytes[4 * 64 + 1 * 4 + $0]) }  // 第 4 行左起第 2 格
+    #expect(right.allSatisfy { $0 > 240 }, "透明处铺白：\(right)")
+    #expect(left[0] > 200 && left[1] < 60 && left[2] < 60, "左半是红的：\(left)")
+    // 1 倍 + JPG 一起
+    let both = try read(
+      try #require(ScreenshotOutput.exported(png, as: .init(jpeg: true, oneX: true))))
+    #expect(both.type == UTType.jpeg.identifier && both.image.width == 8 && both.dpi == 72)
+    // 1 倍对 1 倍屏的图不缩
+    let plain = try read(
+      try #require(ScreenshotOutput.encode(image, scale: 1, as: .init(oneX: true))))
+    #expect(plain.image.width == 16)
+
+    #expect(
+      ScreenshotOutput.Format(jpeg: true).named("截图 2026-11-27 10.00.00.png")
+        == "截图 2026-11-27 10.00.00.jpg")
+    #expect(ScreenshotOutput.Format().named("截图.jpg") == "截图.png")
+    #expect(
+      ScreenshotOutput.Format(jpeg: true).type == .jpeg && ScreenshotOutput.Format().ext == "png")
+    // 拷贝成图像只跟 1 倍
+    #expect(ScreenshotOutput.Format(jpeg: true, oneX: true).forClipboard == .init(oneX: true))
+    #expect(Prefs.defaults[Prefs.screenshotSavesJPEG] as? Bool == false)
+    #expect(Prefs.defaults[Prefs.screenshotSavesOneX] as? Bool == false)
+    let suite = "kitty-test-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    #expect(ScreenshotOutput.Format.current(defaults) == .init())
+    defaults.set(true, forKey: Prefs.screenshotSavesJPEG)
+    #expect(ScreenshotOutput.Format.current(defaults) == .init(jpeg: true))
+    // 拷成文件那一份的名字跟格式
+    let named = ScreenshotOutput.copyFileURL(name: nil, format: .init(jpeg: true))
+    #expect(named.pathExtension == "jpg")
   }
 
   @Test func keepingColorsDropsTheShade() {
@@ -631,6 +738,81 @@ struct ScreenshotTests {
     let image = try #require(CIContext().createCGImage(output, from: output.extent))
     #expect(await OCR.barcodes(in: image) == ["https://example.com/kitty"])
     #expect(await OCR.barcodes(in: try Self.render(["no code here"])).isEmpty)
+  }
+
+  @MainActor @Test(arguments: [false, true])
+  func copyPrefersBarcodesToText(liveText: Bool) async {
+    let result = await AppDelegate.fastTextForCopy(
+      codes: ["https://example.com/kitty", "12345"], liveText: liveText
+    ) {
+      Issue.record("有条码就不用分析旁边的文字")
+      return "caption"
+    }
+    guard case .codes(let text)? = result else {
+      Issue.record("有条码应直接拷码，不该要求准备 Vision 文字模型")
+      return
+    }
+    #expect(text == "https://example.com/kitty\n12345")
+  }
+
+  @MainActor
+  @Test(arguments: [
+    (" first line\nsecond line\n", "first line\nsecond line"), ("", ""), (" \t\n", ""),
+  ])
+  func successfulTranscriptDoesNotRequireVision(transcript: String, expected: String) async {
+    let result = await AppDelegate.fastTextForCopy(codes: [], liveText: true) { transcript }
+    guard case .text(let text)? = result else {
+      Issue.record("实况文本成功（包括空白图）不该再走 Vision")
+      return
+    }
+    #expect(text == expected)
+  }
+
+  @MainActor @Test func visionCopySkipsTranscript() async {
+    let result = await AppDelegate.fastTextForCopy(codes: [], liveText: false) {
+      Issue.record("一行一行原样拷只有 Vision 给得出，不用实况文本")
+      return "joined paragraphs"
+    }
+    #expect(result == nil)
+  }
+
+  /// 接起来开着用实况文本（它自己按段接好）；关着一行一行原样走 Vision，Vision 还没准备好时也先用实况文本（PR #45）
+  @Test func liveTextOnlyWhenJoinedOrVisionNotPrepared() {
+    #expect(AppDelegate.usesLiveText(joined: true, visionPrepared: true))
+    #expect(AppDelegate.usesLiveText(joined: true, visionPrepared: false))
+    #expect(AppDelegate.usesLiveText(joined: false, visionPrepared: false))
+    #expect(!AppDelegate.usesLiveText(joined: false, visionPrepared: true))
+  }
+
+  /// 识字慢时岛上说明「系统清掉了模型」只在磁盘快满时出（2026-11-26）；读不到可用空间不出
+  @Test func rebuildHintOnlyWhenLowOnDisk() {
+    #expect(AppDelegate.isLowOnDisk(free: 9_300_000_000))
+    #expect(!AppDelegate.isLowOnDisk(free: AppDelegate.lowDiskBytes))
+    #expect(!AppDelegate.isLowOnDisk(free: 117_000_000_000))
+    #expect(!AppDelegate.isLowOnDisk(free: nil))
+  }
+
+  @MainActor @Test(arguments: [false, true])
+  func unavailableOrFailedTranscriptRequestsVision(failed: Bool) async {
+    let result = await AppDelegate.fastTextForCopy(codes: [], liveText: true) {
+      if failed { throw CocoaError(.featureUnsupported) }
+      return nil
+    }
+    #expect(result == nil)
+  }
+
+  @MainActor @Test(arguments: [false, true])
+  func cancelledAnalysisNeverRequestsFallbackOrCopiesLateText(throwsCancellation: Bool) async {
+    let cancelled = await Task { @MainActor in
+      let result = await AppDelegate.fastTextForCopy(codes: [], liveText: true) {
+        if throwsCancellation { throw CancellationError() }
+        withUnsafeCurrentTask { $0?.cancel() }
+        return "late transcript"
+      }
+      if case .cancelled? = result { return true }
+      return false
+    }.value
+    #expect(cancelled)
   }
 
   @Test func joiningLinesKeepsCJKTight() {
@@ -957,11 +1139,13 @@ struct ScreenshotTests {
     #expect(OCR.text(again, joined: false).contains("Release"))
   }
 
-  /// 子进程识字（第二轮体检 M2）的命令行和输出约定：第一个参数是 --ocr 才是识字模式（参数不对报用法，不当成正常启动），
+  /// 两个子进程入口和输出约定：--prepare-ocr 不接路径，--ocr 只接一个图片路径；参数不对报用法，不当成正常启动。
   /// 路径带空格、中文原样；输出是一行头 + 文字，头或字节数对不上就不认；给子进程的环境变量不带测试注入那些
   @Test func helperProtocol() {
     #expect(OCR.launch(["/Applications/Kitty Tools.app/Contents/MacOS/Kitty Tools"]) == nil)
     #expect(OCR.launch(["app", "-NSDocumentRevisionsDebugMode", "YES"]) == nil)
+    #expect(OCR.launch(["app", "--prepare-ocr"]) == .prepare)
+    #expect(OCR.launch(["app", "--prepare-ocr", "/tmp/image.png"]) == .usage)
     #expect(
       OCR.launch(["app", "--ocr", "/tmp/a b/图 1.png"])
         == .recognize(URL(filePath: "/tmp/a b/图 1.png")))
@@ -986,19 +1170,157 @@ struct ScreenshotTests {
     #expect(environment == ["HOME": "/Users/x", "TMPDIR": "/tmp/"])
   }
 
-  /// 准备识字模型（OCR.prepare）：没记过就起子进程拿那张小图识一次、记下系统版本，记过了 isPrepared 直接是真。
-  /// 那张小图得真识得出字（空白图子进程也成功退出，编不到识字的模型）。宿主的缓存早编好了，这里几秒钟。
-  /// 记在临时偏好域里：宿主是 Dev 版，碰 standard 就是写用户的真实偏好（连「先写再恢复」也不行，并行时还会抢）
-  @Test func preparesModelOnce() async throws {
-    let suite = "kitty-test-ocr-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    #expect(!OCR.isPrepared(defaults, domainName: suite))
-    await OCR.prepare(defaults, domainName: suite)
-    #expect(OCR.isPrepared(defaults, domainName: suite))
-    let sample = try #require(OCR.writeSample())
-    defer { try? FileManager.default.removeItem(at: sample) }
-    #expect(await OCR.recognizeText(in: sample) == "Kitty")
+  /// 模拟 App 自己的缓存根目录；测试可以整棵删掉，不碰宿主的缓存或偏好。
+  private func modelCacheRoot() -> URL {
+    FileManager.default.temporaryDirectory.appending(path: "kitty-ocr-cache-\(UUID())")
+  }
+
+  @MainActor @Test func preparesModelOnce() async throws {
+    let root = modelCacheRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let marker = root.appending(path: "ocr-prepared")
+    var attempts = 0
+    let compile: @MainActor () async -> Bool = {
+      attempts += 1
+      return true
+    }
+
+    let version = try #require(OCR.systemVersion)
+    #expect(!OCR.isPrepared(marker: marker))
+    #expect(await OCR.prepare(marker: marker, compile: compile))
+    #expect(try Data(contentsOf: marker) == Data(version.utf8))
+    #expect(OCR.isPrepared(marker: marker))
+    #expect(await OCR.prepare(marker: marker, compile: compile))
+    #expect(attempts == 1)
+
+    // 没开监听，模拟退出期间整棵缓存被清理。下次准备不应记着刚才那次成功。
+    try FileManager.default.removeItem(at: root)
+    #expect(!OCR.isPrepared(marker: marker))
+    #expect(await OCR.prepare(marker: marker, compile: compile))
+    #expect(try Data(contentsOf: marker) == Data(version.utf8))
+    #expect(attempts == 2)
+  }
+
+  @MainActor @Test func replacesOldModelMarkerOnlyAfterSuccess() async throws {
+    let root = modelCacheRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let marker = root.appending(path: "ocr-prepared")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data("14.0.0 (23A344)".utf8).write(to: marker)
+    #expect(!OCR.isPrepared(marker: marker))
+    let failed = await OCR.prepare(marker: marker) { false }
+    #expect(!failed)
+    #expect(!OCR.isPrepared(marker: marker))
+    let retried = await OCR.prepare(marker: marker) { true }
+    #expect(retried)
+    let version = try #require(OCR.systemVersion)
+    #expect(try Data(contentsOf: marker) == Data(version.utf8))
+  }
+
+  @MainActor @Test func doesNotStampDirectoryReplacedDuringPreparation() async throws {
+    let fm = FileManager.default
+    let root = modelCacheRoot()
+    let retired = root.appendingPathExtension("old")
+    defer {
+      try? fm.removeItem(at: root)
+      try? fm.removeItem(at: retired)
+    }
+    let marker = root.appending(path: "ocr-prepared")
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let ready = await OCR.prepare(marker: marker) {
+      do {
+        // 模型编在旧目录里；返回时同一路径已经是个空目录，不能给它写「准备好了」。
+        try fm.moveItem(at: root, to: retired)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        return true
+      } catch {
+        Issue.record(error)
+        return false
+      }
+    }
+    #expect(!ready)
+    #expect(!OCR.isPrepared(marker: marker))
+  }
+
+  @MainActor @Test func concurrentPreparesShareOneCompilation() async throws {
+    let root = modelCacheRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let marker = root.appending(path: "ocr-prepared")
+    var second: Task<Bool, Never>?
+    let first = await OCR.prepare(marker: marker) {
+      // 第一份还没有标记时，让第二个调用者进来；都在 MainActor，先等它挂起再放行。
+      await withCheckedContinuation { (entered: CheckedContinuation<Void, Never>) in
+        second = Task { @MainActor in
+          entered.resume()
+          let ready = await OCR.prepare(marker: marker) {
+            Issue.record("同一份准备不应再起一次子进程")
+            return false
+          }
+          return ready && OCR.isPrepared(marker: marker)
+        }
+      }
+      #expect(!OCR.isPrepared(marker: marker))
+      return true
+    }
+    #expect(first)
+    let joined = try #require(second)
+    #expect(await joined.value)
+  }
+
+  /// 时限给 3 分钟，同别的主线程测试：全量并行跑时主线程排着别的测试，这一条开头那次 prepare 就要等一分多钟（2026-11-22 实测，
+  /// 给 1 分钟时三次全量都超时被杀；单跑 1 s）
+  @MainActor @Test(.timeLimit(.minutes(3))) func rearmedWatcherRepairsRepeatedCacheDeletion()
+    async throws
+  {
+    let root = modelCacheRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let marker = root.appending(path: "ocr-prepared")
+    let prepared = await OCR.prepare(marker: marker) { true }
+    try #require(prepared)
+    var repairs = 0
+    let (completions, signal) = AsyncStream<Bool>.makeStream()
+    defer { signal.finish() }
+    let watcher = OCRPreparationMarkerWatcher(marker: marker) {
+      let ready = await OCR.prepare(marker: marker) {
+        repairs += 1
+        return true
+      }
+      signal.yield(ready)
+      return ready
+    }
+    watcher.start()
+    defer { watcher.stop() }
+    var completion = completions.makeAsyncIterator()
+    for pass in 1...2 {
+      // 不重启监听，也不从测试里主动 prepare。第二次删除的是新建目录里的新标记。
+      try FileManager.default.removeItem(at: root)
+      let restored = await completion.next()
+      try #require(restored == true, "第 \(pass) 次删除后没有修复")
+      #expect(OCR.isPrepared(marker: marker))
+      #expect(repairs == pass)
+    }
+  }
+
+  /// 预热的合成图走真正的两条识别路径；不靠真实偏好或另一个测试留下的全局会话。
+  @MainActor @Test func warmsForegroundSessionOnce() async throws {
+    let session = OCR.ForegroundSession()
+    var attempts = 0
+    session.warmIfUnused {
+      attempts += 1
+      #expect(await OCR.warmForegroundModels())
+    }
+    session.warmIfUnused { attempts += 1 }
+    let pending = try #require(session.beginUse())
+    await pending.value
+    #expect(session.beginUse() == nil)
+    session.warmIfUnused { attempts += 1 }
+    #expect(session.beginUse() == nil)
+    #expect(attempts == 1)
+
+    let userFirst = OCR.ForegroundSession()
+    #expect(userFirst.beginUse() == nil)
+    userFirst.warmIfUnused { Issue.record("真实请求先到，不应补跑合成图") }
+    #expect(userFirst.beginUse() == nil)
   }
 
   /// 真的起子进程识字（单测宿主的可执行文件带 --ocr；图在临时目录，子进程只读图、写标准输出，不碰用户数据）。

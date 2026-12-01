@@ -228,6 +228,8 @@ final class EditorToolbar: PopView {
     case cancel
     /// 裁剪（X17，只在标注遮罩里）：进 / 出裁剪框
     case crop
+    /// 完成（第五轮体检 U7，只在从截图历史改标注时）：标注存回历史那一条、不出图
+    case done
   }
 
   var onClick: (Item) -> Void = { _ in }
@@ -240,7 +242,8 @@ final class EditorToolbar: PopView {
   private let toolHighlight = CALayer()
   private var state: (tool: Annotation.Tool?, canUndo: Bool, canRedo: Bool, cropping: Bool)?
 
-  init(mode: Mode = .capture) {
+  /// done：右段末尾多一颗「完成」（从截图历史改标注时，U7）
+  init(mode: Mode = .capture, done: Bool = false) {
     super.init(frame: .zero)
     wantsLayer = true
     // (item, 符号, 旁白名字, 悬停提示)
@@ -253,6 +256,15 @@ final class EditorToolbar: PopView {
         (.redo, "arrow.uturn.forward", String(localized: "重做"), String(localized: "重做")),
       ],
     ]
+    let finish: [Spec] =
+      done
+      ? [
+        (
+          .done, "tray.and.arrow.down", String(localized: "完成"),
+          String(localized: "完成：标注存回截图历史，不出图")
+        )
+      ]
+      : []
     let right: [[Spec]] = [
       ([
         // 裁剪（X17）：截图框选时调选区就是裁剪，只有标注遮罩（长截图、截图历史的改标注）才有这颗
@@ -277,7 +289,7 @@ final class EditorToolbar: PopView {
         (.output(.save), "square.and.arrow.down", String(localized: "存储"), String(localized: "存储")),
         (.saveMenu, "chevron.down", String(localized: "更多存储选项"), String(localized: "更多存储选项")),
       ],
-      [
+      finish + [
         (.cancel, "xmark", String(localized: "取消"), String(localized: "取消（Esc）")),
         (.output(.copy), "checkmark", String(localized: "拷贝"), String(localized: "拷贝（↩）")),
       ],
@@ -1318,11 +1330,15 @@ private final class HUDMenuRow: NSView {
 extension NSView {
   /// 栏里的图标按钮（截图工具栏、录制条、录制 HUD、长截图面板、钉图圆钮共用）：SF Symbols 分层 15 pt medium、
   /// HUD 主文字色，默认 32 × 32（各条 HUD 栏同一个大小）
+  /// shifted：图要按视觉重心挪的那几颗（imageShift 只对它们生效，产品体检 V1 V3）
   func barButton(
     _ image: NSImage, tip: String, label: String? = nil, action: Selector,
-    size: CGSize = CGSize(width: 32, height: 32)
+    size: CGSize = CGSize(width: 32, height: 32), shifted: Bool = false
   ) -> BarButton {
-    let button = BarButton(image: image, target: self, action: action)
+    let button =
+      shifted
+      ? ShiftedBarButton(image: image, target: self, action: action)
+      : BarButton(image: image, target: self, action: action)
     button.toolTip = tip
     button.setAccessibilityLabel(label ?? tip)
     button.isBordered = false
@@ -1349,12 +1365,39 @@ extension NSView {
   }
 }
 
+/// 图按视觉重心挪的栏按钮：格子换成 BarButtonCell。只给要挪的那几颗用——格子换成自己的之后 AppKit 画图的路子跟着变，
+/// 不挪的钮也会差 1 级灰（截图自检实测：截图工具栏整排都差），所以别的钮照旧是 BarButton
+final class ShiftedBarButton: BarButton {
+  override class var cellClass: AnyClass? {
+    get { BarButtonCell.self }
+    set {}
+  }
+}
+
+/// 栏按钮的格子：画图时挪 shift（符号照旧按按钮的配置画：分层、着色都不变，只是位置）
+final class BarButtonCell: NSButtonCell {
+  var shift = CGSize.zero
+
+  override func drawImage(_ image: NSImage, withFrame frame: NSRect, in controlView: NSView) {
+    let dy = controlView.isFlipped ? shift.height : -shift.height
+    super.drawImage(image, withFrame: frame.offsetBy(dx: shift.width, dy: dy), in: controlView)
+  }
+}
+
 /// 栏里的按钮：遮罩不是 key 的那块屏上也一点就响应；悬停出 control 圆角的 white 0.10 底（0.10 s 淡入），
 /// 按下缩到 0.90，禁用 0.35
 class BarButton: NSButton {
   /// 主按钮、当前工具、色点不出悬停底
   var showsHover = true {
     didSet { if !showsHover { setHover(false) } }
+  }
+  /// 图按视觉重心挪多少（Style.opticalOffset 的口径：x 正 = 往右，y 正 = 往下；产品体检 V1 V3）。换图时跟着换；
+  /// 只有 ShiftedBarButton（barButton(shifted: true)）挪得动
+  var imageShift = CGSize.zero {
+    didSet {
+      (cell as? BarButtonCell)?.shift = imageShift
+      needsDisplay = true
+    }
   }
   private var hovering = false
 

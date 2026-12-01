@@ -2,7 +2,12 @@
 // 只做同步要的几样：PROPFIND 列一层（Depth 1：有的服务只认 1）、GET、PUT（可选「已经有了就不写」）、DELETE、MKCOL、
 // MOVE（不覆盖）。怎么用在 NoteSyncServer。
 // - 认证：每个请求先带上 Basic（等 401 再补的话，按次数限流的服务器上请求数翻一倍）；服务器要 Digest 时 URLSession 的
-//   认证回调补同一组用户名密码，错了不重试。密码只在内存里（存在钥匙串，NoteSyncer 取），不进日志。
+//   认证回调补同一组用户名密码，错了不重试。**认证回调不递第二次同一组**（第五轮体检 E1：每一次都是一次登录失败，NAS 数够了
+//   会封 IP）：请求头里带过 Basic 的 401 直接拒（cancel），被拒过的 Digest 也拒；拒的那一下记在 Challenge 上，send 认成
+//   「用户名或密码不对」（不凭「已取消」认：表单的「取消」也是它）。macOS 27 回环服务器实测（只回 401）：密码不对时一个请求
+//   在服务器上是 Basic 1 次；只认 Digest、两种都声明的是 Basic 1 次 + Digest 1 次。不答（performDefaultHandling）的话系统会
+//   带着原来的 Authorization 头把同一个请求再发一遍（Basic 2 次、Digest 3 次），所以不用它。密码只在内存里（存在钥匙串，
+//   NoteSyncer 取），不进日志。
 // - 不缓存、Cookie 不落盘（ephemeral）；单个请求 30 秒超时；一次一个请求（调用方串着发）。
 // - 出错分几种（Failure）：连不上、用户名密码不对、没权限、不在、已经有了（412）、请求太多（429 / 503，带 Retry-After 的
 //   按它）、空间满了、别的 HTTP 状态、回的东西解不出来。界面上的话在 Failure.message。
@@ -11,6 +16,7 @@
 // 全是 nonisolated：跑在调用方（NoteSyncServer 的 @concurrent）那里，不碰主线程（mac-native §3）。
 
 import Foundation
+import Synchronization
 
 nonisolated struct WebDAV: Sendable {
   /// 服务器上用来同步的那个文件夹（网址以 / 结尾）和登录的账号
@@ -30,7 +36,7 @@ nonisolated struct WebDAV: Sendable {
   }
 
   enum Failure: Error, Equatable, Sendable {
-    /// 连不上（没联网、找不到服务器、超时、证书不受信任）：系统给的原因
+    /// 连不上（没联网、中途断了、找不到服务器、超时、证书不受信任）：系统给的原因
     case offline(String)
     case unauthorized
     case forbidden
@@ -72,6 +78,21 @@ nonisolated struct WebDAV: Sendable {
     configuration.httpMaximumConnectionsPerHost = 2
     return URLSession(configuration: configuration)
   }()
+
+  /// 这个协议、主机、端口是不是填的那个服务器（纯函数，Challenge 用它决定给不给用户名密码）：主机一样（不分大小写）；
+  /// 协议一样时端口也要一样（没写端口的按 http 80、https 443），填的是 http 时同主机升到 https 也算；别的（https 降成 http、
+  /// 换了主机或端口）都不算
+  static func sameServer(scheme: String?, host: String, port: Int?, as origin: URL) -> Bool {
+    guard let originScheme = origin.scheme?.lowercased(),
+      let originHost = origin.host(percentEncoded: false)?.lowercased(),
+      let scheme = scheme?.lowercased(), host.lowercased() == originHost
+    else { return false }
+    let standard = ["http": 80, "https": 443]
+    // 没写端口（网址里是 nil，认证的保护空间里是 0）按协议的默认端口
+    let given = port.flatMap { $0 > 0 ? $0 : nil } ?? standard[scheme]
+    if scheme == originScheme { return given == origin.port ?? standard[originScheme] }
+    return originScheme == "http" && scheme == "https"
+  }
 
   /// 设置里填的地址 + 文件夹 → 同步用的那个文件夹的网址（以 / 结尾）。地址不是 http(s)、没有主机时是 nil；地址里带的
   /// 用户名密码、查询串扔掉（密码另填、存钥匙串）
@@ -198,7 +219,7 @@ nonisolated struct WebDAV: Sendable {
     let credential = Data("\(account.user):\(account.password)".utf8).base64EncodedString()
     request.setValue("Basic \(credential)", forHTTPHeaderField: "Authorization")
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-    let delegate = Challenge(user: account.user, password: account.password)
+    let delegate = Challenge(user: account.user, password: account.password, origin: account.folder)
     let result: (Data, URLResponse)
     do {
       if let file {
@@ -209,6 +230,12 @@ nonisolated struct WebDAV: Sendable {
         result = try await session.data(for: request, delegate: delegate)
       }
     } catch {
+      // 认证回调拒了（服务器不认这组用户名密码）：系统给的是「已取消」，这里认成密码不对
+      if delegate.refused.withLock({ $0 }) { throw .unauthorized }
+      // 被转到了别的服务器、那边要登录：没递密码（Challenge），告诉用户直接填那个地址
+      if let host = delegate.foreign.withLock({ $0 }) {
+        throw .offline(String(localized: "转到了 \(host)，请直接填这个地址"))
+      }
       throw Self.failure(error)
     }
     guard let response = result.1 as? HTTPURLResponse else { throw .invalid }
@@ -236,15 +263,16 @@ nonisolated struct WebDAV: Sendable {
     if let failure = error as? Failure { return failure }
     if let error = error as? URLError {
       switch error.code {
-      case .notConnectedToInternet, .networkConnectionLost:
-        return .offline(String(localized: "没联网"))
+      case .notConnectedToInternet: return .offline(String(localized: "没联网"))
+      case .networkConnectionLost: return .offline(String(localized: "连接中途断了"))
       case .cannotFindHost, .dnsLookupFailed: return .offline(String(localized: "找不到这个服务器"))
       case .cannotConnectToHost: return .offline(String(localized: "服务器没开或者端口不对"))
       case .timedOut: return .offline(String(localized: "服务器很久没回应"))
-      case .serverCertificateUntrusted, .serverCertificateHasBadDate,
-        .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot,
-        .secureConnectionFailed:
-        return .offline(String(localized: "服务器的证书不受信任（不支持自签的证书）"))
+      case .serverCertificateUntrusted, .serverCertificateHasUnknownRoot:
+        return .offline(String(localized: "服务器的证书不受信任（自己签的证书要先在「钥匙串访问」里设成始终信任）"))
+      case .serverCertificateHasBadDate, .serverCertificateNotYetValid:
+        return .offline(String(localized: "服务器的证书过期了或者还没生效（也可能是这台 Mac 的时间不对）"))
+      case .secureConnectionFailed: return .offline(String(localized: "加密连接没建成"))
       case .userCancelledAuthentication, .userAuthenticationRequired: return .unauthorized
       default: break
       }
@@ -314,24 +342,65 @@ nonisolated struct WebDAV: Sendable {
 }
 
 /// 服务器要先问再答的认证（Digest；Basic 已经先带上了）时补上用户名密码，答错了不再试（→ 用户名或密码不对）。
-/// 证书这类别的认证照系统的来
+/// Basic 的问：请求头里已经带过这一组了就拒，再递一次就是第二次登录失败（E1）；请求头被拿掉了的（跳转到别的源时系统会
+/// 拿掉 Authorization）照旧补一次。拒用 cancel、记在 refused 上（文件头：不答的话系统会带着原来的头再发一遍）。证书这类
+/// 别的认证照系统的来。
+/// **只给填的那个服务器**（2026-11-27）：跳转到别的主机 / 端口、或者 https 被降成 http 时，认证一律不答（cancel、记在
+/// foreign 上，界面上说「连不上服务器：转到了 <主机>，请直接填这个地址」），跳转的请求上也不带 Authorization——原来跳到别的源后系统拿掉了头、这里看到「没带过」又补一次，
+/// 等于把用户名密码交给了别人（本 App 允许明文 http，降级时还是明文）。走代理要的认证照系统的来（不递 WebDAV 的密码）
 private nonisolated final class Challenge: NSObject, URLSessionTaskDelegate, Sendable {
   let user: String
   let password: String
+  /// 设置里填的那个同步文件夹（协议、主机、端口）
+  let origin: URL
+  /// 拒过这一次的认证（= 服务器不认这组用户名密码）
+  let refused = Mutex(false)
+  /// 不是填的那个服务器来要密码（被跳转过去的）：它的主机名
+  let foreign = Mutex<String?>(nil)
 
-  init(user: String, password: String) {
+  init(user: String, password: String, origin: URL) {
     self.user = user
     self.password = password
+    self.origin = origin
+  }
+
+  /// 跳到别的源：请求上不带 Authorization。用回调版——async 版（返回 URLRequest?）在 Swift 6.4 生成 ObjC 桥接时编译器崩溃
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    if let url = request.url, let host = url.host(percentEncoded: false),
+      WebDAV.sameServer(scheme: url.scheme, host: host, port: url.port, as: origin)
+    {
+      return completionHandler(request)
+    }
+    var stripped = request
+    stripped.setValue(nil, forHTTPHeaderField: "Authorization")
+    completionHandler(stripped)
   }
 
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge
   ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-    let method = challenge.protectionSpace.authenticationMethod
+    let space = challenge.protectionSpace
+    let method = space.authenticationMethod
     guard
-      method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest
+      method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest,
+      !space.isProxy()
     else { return (.performDefaultHandling, nil) }
-    guard challenge.previousFailureCount == 0 else { return (.cancelAuthenticationChallenge, nil) }
+    guard WebDAV.sameServer(scheme: space.protocol, host: space.host, port: space.port, as: origin)
+    else {
+      foreign.withLock { $0 = space.host }
+      return (.cancelAuthenticationChallenge, nil)
+    }
+    let sent = task.currentRequest?.value(forHTTPHeaderField: "Authorization") != nil
+    guard challenge.previousFailureCount == 0,
+      method == NSURLAuthenticationMethodHTTPDigest || !sent
+    else {
+      refused.withLock { $0 = true }
+      return (.cancelAuthenticationChallenge, nil)
+    }
     return (.useCredential, URLCredential(user: user, password: password, persistence: .none))
   }
 }

@@ -196,20 +196,30 @@ struct LocalizationTests {
   /// 放得下的（中文的常见长度）标题不限、详情照旧最宽 280
   @Test func islandRowFits() {
     let fits = Island.rowRoom(
-      title: "已复制到剪贴板", detail: "授权辅助功能后才能直接粘贴", button: "撤销", fraction: false)
+      title: "已复制到剪贴板", detail: "授权辅助功能后才能直接粘贴", buttons: ["撤销"], fraction: false)
     #expect(fits.title == nil && fits.detail == 280)
-    #expect(Island.rowRoom(title: "Copied", detail: nil, button: nil, fraction: false).title == nil)
-    let button = "Turn On"
-    let long = Island.rowRoom(
-      title: "Finder Menu needs to be turned on once in System Settings",
-      detail: "Right-click in Finder to see it once it’s on", button: button, fraction: false)
-    let buttonWidth =
+    #expect(Island.rowRoom(title: "Copied", detail: nil, buttons: [], fraction: false).title == nil)
+    func width(_ button: String) -> CGFloat {
       (button as NSString).size(withAttributes: [
         .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
       ]).width + 20
+    }
+    let long = Island.rowRoom(
+      title: "Finder Menu needs to be turned on once in System Settings",
+      detail: "Right-click in Finder to see it once it’s on", buttons: ["Turn On"], fraction: false)
     #expect(long.title != nil && long.detail >= 120)
-    let row = 36 + 26 + 10 + (long.title ?? .infinity) + 10 + long.detail + 10 + buttonWidth
+    let row = 36 + 26 + 10 + (long.title ?? .infinity) + 10 + long.detail + 10 + width("Turn On")
     #expect(row <= Island.maxWidth)
+    // 挂着的提醒收着时两个按钮都露着（2026-11-18）：两个都算进去，整行照样不超过岛的最宽
+    let buttons = ["Got It", "Snooze 5 Minutes"]
+    let pinned = Island.rowRoom(
+      title: "Stand up and stretch · Drink water · Check the oven",
+      detail: "Also missed: Pay the rent, Call mom", buttons: buttons, fraction: false)
+    #expect(pinned.title != nil && pinned.detail >= 120)
+    let pinnedRow =
+      36 + 26 + 10 + (pinned.title ?? .infinity) + 10 + pinned.detail + 10 + width(buttons[0]) + 8
+      + width(buttons[1])
+    #expect(pinnedRow <= Island.maxWidth)
   }
 
   /// 访达扩展：语言列表同 App（不然繁体中文的系统落到英文、App 是中文），自带模板在菜单里的名字和 App 建出来的文件名
@@ -532,7 +542,10 @@ struct LocalizationTests {
       "KittyTools/Translate/WordLookup.swift", ["美 /rʌn/", "píngguǒ"], true,
       "系统词典词条的词性、语法标签（释义的语言跟着翻译目标，是词条内容）；给大模型的示例词条"
     ),
-    ("KittyTools/App/AppDelegate.swift", ["提醒 "], false, "启动器里提醒的关键词（ReminderPhrase.keywords）"),
+    (
+      "KittyTools/App/AppDelegate+Entry.swift", ["提醒 "], false,
+      "启动器里提醒的关键词（ReminderPhrase.keywords）"
+    ),
     ("KittyTools/App/KittyToolsApp.swift", ["用法："], false, "识字子进程的命令行用法，写标准错误"),
     ("KittyTools/Clipboard/ClipboardStore.swift", ["CREATE TABLE"], false, "建表的 SQL（中文是 SQL 注释）"),
     ("KittyTools/Screenshot/ShotHistory.swift", ["CREATE TABLE"], false, "建表的 SQL（中文是 SQL 注释）"),
@@ -551,7 +564,10 @@ struct LocalizationTests {
     ),
     (
       "KittyTools/Launcher/LauncherItem.swift",
-      ["脚本命令", "脚本写法", "钉图 贴图", "Capture 便签", "启动台 应用", "全部功能", "防息屏 防止睡眠", "便签 侧边"],
+      [
+        "脚本命令", "脚本写法", "钉图 贴图", "Capture 便签", "启动台 应用", "全部功能", "防息屏 防止睡眠", "便签 侧边",
+        "延时 定时 倒计时", "暂停录屏 继续录屏", "便签 划词 选中 记成便签",
+      ],
       false, "动作的英文别名后面另加的中文搜索词：只进搜索名"
     ),
     (
@@ -585,6 +601,13 @@ struct LocalizationTests {
     ),
     ("KittyTools/Screenshot/ScrollCapture.swift", ["一\n二"], false, "量两行字高用的字，不显示"),
     (
+      "KittyTools/Screenshot/RecordingJoin.swift",
+      [
+        "写不了", "写入失败", "写入没有进展", "几段的视频格式不一样", "加不上视频轨", "加不上音轨", "声道太多", "声音写不进去",
+        "没写完", "视频写不进去", "读不出声音", "读不出视频", "编不了声音",
+      ], false, "拼接失败的原因只进日志（界面上只说「没能合成一个文件」）"
+    ),
+    (
       "KittyTools/Screenshot/ShotShelf.swift", ["Kitty Tools 截图"], false,
       "拖出用的临时目录名：启动时按名字清空，换了语言也得认得上次的"
     ),
@@ -606,11 +629,18 @@ struct LocalizationTests {
       [
         "笔记", "记一条", "闹钟", "请勿触碰", "程序坞", "窗口预览", "右键菜单", "刘海", "灵动岛", "防息屏", "防止睡眠", "唤醒",
         "咖啡因", "合盖", "休眠", "平滑", "鼠标滚轮", "鼠标反向", "滚动方向", "快捷键列表",
-        "app 快捷键",
+        "app 快捷键", "改键", "手势", "多指",
       ], false,
       "启动器里认插件的词（pluginWords，中英都认）"
     ),
-    ("KittyTools/Shell/Island.swift", ["系统灵动岛", "胶囊", "刘海"], false, "写进日志的屏幕类型"),
+    ("KittyTools/Shell/Island+Notch.swift", ["系统灵动岛", "胶囊", "刘海"], false, "写进日志的屏幕类型"),
+    (
+      "KittyTools/SnippetExpand/SnippetExpander.swift",
+      [
+        "关键词之后又打了字", "Kitty 在忙", "安全输入开着", "Kitty 自己的窗口", "名单里的 App", "输入法正在组字", "带填空",
+        "没有辅助功能授权", "便签里没等到关键词", "不知道收键的进程",
+      ], false, "写进日志的没展开的原因"
+    ),
     (
       "KittyTools/Translate/Providers/AIService.swift",
       ["硅基", "深度求索", "月之暗面", "通义", "千问", "百炼", "豆包", "火山方舟", "海螺", "智谱"],
@@ -621,8 +651,13 @@ struct LocalizationTests {
       ["美", "英", "变形：", "美 /", "英 /", "例：%@"], false, "词典词条的内容和朗读要认的标记"
     ),
     (
-      "KittyTools/Translate/Providers/Zhipu.swift", ["<原文>", "</原文>", "你是一部简明词典", "你是翻译引擎"], false,
+      "KittyTools/Translate/Providers/Zhipu.swift",
+      ["<原文>", "</原文>", "你是一部简明词典", "你是翻译引擎", "你是外语老师", "附加要求：", "外文"], false,
       "给大模型的提示词"
+    ),
+    (
+      "KittyTools/Translate/SentenceExplain.swift", ["她刚坐下", "他一进门", "It started raining"], false,
+      "给大模型照着写的讲解示例（issue #35）"
     ),
     ("KittyTools/Translate/Speaker.swift", ["例", "英"], false, "朗读认词典词条的标记"),
   ]
@@ -755,7 +790,8 @@ struct LocalizationTests {
     #expect(!chose.kept && chose.after[Prefs.appleLanguages] as? [String] == ["en"])
   }
 
-  /// 翻译的第一 / 第二语言：新装、系统英文在中文前面时明写成英语 / 简体中文；别的情况不写（注册的默认值不动）
+  /// 翻译的第一 / 第二语言（产品体检 A8）：新装时第一语言跟系统语言列表里最靠前的、支持的那一种，第二语言英语（第一语言是
+  /// 英语时简体中文）；推出来就是注册的默认值（简体中文 / 英语）、或者一种都不支持的不写
   @Test func seedsTranslateLanguagesOnNewInstall() throws {
     func run(_ stored: [String: Any], system: [String]) throws -> [String: Any] {
       let name = "kitty-tests.translate-lang.\(UUID().uuidString)"
@@ -765,13 +801,36 @@ struct LocalizationTests {
       Lang.seedNewInstall(defaults, domainName: name, system: system)
       return defaults.persistentDomain(forName: name) ?? [:]
     }
-    let fresh = try run([:], system: ["en-CN", "zh-Hans-CN"])
-    #expect(fresh[Prefs.translateFirst] as? String == "en")
-    #expect(fresh[Prefs.translateSecond] as? String == "zh-Hans")
-    #expect(try run([:], system: ["ja-JP", "en-US"])[Prefs.translateFirst] as? String == "en")
-    // 中文在前、没有中英文：不写
+    func pair(_ system: [String]) throws -> [String?] {
+      let after = try run([:], system: system)
+      return [after[Prefs.translateFirst] as? String, after[Prefs.translateSecond] as? String]
+    }
+    // 简体中文（不管后面有没有英语）：就是注册的默认值，不写
     #expect(try run([:], system: ["zh-Hans-CN", "en-CN"]).isEmpty)
-    #expect(try run([:], system: ["de-DE"]).isEmpty)
+    #expect(try run([:], system: ["zh-Hans-CN"]).isEmpty)
+    // 繁体：写明的书写体、按地区补的都算
+    #expect(try pair(["zh-Hant-TW"]) == ["zh-Hant", "en"])
+    #expect(try pair(["zh-HK", "en-HK"]) == ["zh-Hant", "en"])
+    // 英语：第二语言简体中文
+    #expect(try pair(["en-CN", "zh-Hans-CN"]) == ["en", "zh-Hans"])
+    #expect(try pair(["en-US"]) == ["en", "zh-Hans"])
+    // 德语、德语 + 英语、日语 + 英语：第一语言是它，第二语言英语
+    #expect(try pair(["de-DE"]) == ["de", "en"])
+    #expect(try pair(["de-DE", "en-US"]) == ["de", "en"])
+    #expect(try pair(["ja-JP", "en-US"]) == ["ja", "en"])
+    // 每种支持的语言自己的代号都认得回来；旧写法、no、nn 归过去
+    #expect(Lang.allCases.allSatisfy { Lang(system: $0.rawValue) == $0 })
+    #expect(try pair(["no-NO"]) == ["nb", "en"])
+    #expect(try pair(["nn-NO"]) == ["nb", "en"])
+    // 粤语按书写体：繁体是繁体中文；简体是简体中文（= 注册的默认值，不写）
+    #expect(try pair(["yue-Hant-HK"]) == ["zh-Hant", "en"])
+    #expect(Lang(system: "yue-Hans-CN") == .zhHans)
+    #expect(try run([:], system: ["yue-Hans-CN", "en-US"]).isEmpty)
+    #expect(try pair(["in-ID"]) == ["id", "en"])
+    // 系统第一语言不支持：跳过它看下一种；一种都不支持就不写
+    #expect(try pair(["ca-ES", "es-ES"]) == ["es", "en"])
+    #expect(try run([:], system: ["ca-ES"]).isEmpty)
+    #expect(try run([:], system: []).isEmpty)
     // 升级上来的、引导开过的、自己选过的：不碰
     #expect(
       try run([Prefs.lastSeenVersion: "0.9.0"], system: ["en-US"]).keys.sorted() == [

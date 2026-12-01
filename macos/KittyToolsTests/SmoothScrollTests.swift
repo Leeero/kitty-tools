@@ -22,7 +22,7 @@ struct SmoothScrollTests {
 
   @Test func onlyMouseWheelsAreSmoothed() {
     let settings = S.Settings()
-    // 触控板、妙控鼠标：连续的、带阶段的原样放过
+    // 连续的、带阶段的不平滑（触控板放过；妙控鼠标只反向，见下一条）
     #expect(S.decide(.init(continuous: true, dy: -3), settings: settings, excluded: false) == .pass)
     #expect(S.decide(.init(phased: true, dy: -3), settings: settings, excluded: false) == .pass)
     // 停用的 App 在前台、没有距离的：放过
@@ -35,6 +35,76 @@ struct SmoothScrollTests {
     #expect(
       S.decide(.init(dx: 2), settings: settings, excluded: false)
         == .smooth(dx: 80, dy: 0, flipped: false))
+  }
+
+  /// 妙控鼠标：不平滑，只照开关反向；触控板发一模一样的事件，照样放过（2026-11-18 用户反馈 0.10.0「怎么设都不对、鼠标没反向」：
+  /// 用户接的是妙控鼠标，原来连续的一律放过）。样本是那天只听的探针在用户的妙控鼠标（蓝牙 0x004C / 0x0269）和 M3 Air 触控板上
+  /// 录的原值：两台的事件一样，只有发送设备（字段 87）不同
+  @Test func magicMouseIsOnlyReversed() {
+    // 妙控鼠标往上滑一下：开始（行数、定点都是 0，像素 1）→ 变化 → 结束 → 惯性
+    let samples: [S.Wheel] = [
+      .init(continuous: true, phased: true, dy: 0),  // phase=1 d1=0 pt1=1 fx1=0
+      .init(continuous: true, phased: true, dy: 1.4),  // phase=2 d1=1 pt1=14 fx1=1.4
+      .init(continuous: true, phased: true, dy: 2.3),  // phase=2 d1=2 pt1=23 fx1=2.3
+      .init(continuous: true, phased: true, dy: 0),  // phase=4（结束）
+      .init(continuous: true, phased: true, dy: 2.6),  // mom=1 d1=2 pt1=26 fx1=2.6
+      .init(continuous: true, phased: true, dy: 2.7),  // mom=2 d1=2 pt1=27 fx1=2.7
+      .init(continuous: true, phased: true, dy: -2.2),  // 往下：phase=2 d1=-2 pt1=-23 fx1=-2.2
+      .init(continuous: true, phased: true, dy: 0.8, dx: -1),  // 斜着划：d2=-1 pt2=-5
+    ]
+    var reverse = S.Settings()
+    reverse.reverseVertical = true
+    for var wheel in samples {
+      // 触控板（同样的值）：开不开反向都放过
+      #expect(S.decide(wheel, settings: reverse, excluded: false) == .pass)
+      wheel.magicMouse = true
+      // 妙控鼠标：没开反向放过；开了每个事件都反（开头距离是 0 的也反，不然那一个像素倒着走）
+      #expect(S.decide(wheel, settings: S.Settings(), excluded: false) == .pass)
+      #expect(
+        S.decide(wheel, settings: reverse, excluded: false)
+          == .flip(vertical: true, horizontal: false))
+      // 停用的 App 里不反
+      #expect(S.decide(wheel, settings: reverse, excluded: true) == .pass)
+    }
+    // 修饰键、平滑程度 0 都不影响反向；左右反向管妙控鼠标左右划（它有真的横向，⇧ 不改归哪个开关）
+    var both = reverse
+    both.reverseHorizontal = true
+    both.strength = 0
+    let swipe = S.Wheel(continuous: true, phased: true, magicMouse: true, dx: -1, shift: true)
+    #expect(
+      S.decide(swipe, settings: both, excluded: false) == .flip(vertical: true, horizontal: true))
+    var sideways = S.Settings()
+    sideways.reverseHorizontal = true
+    #expect(
+      S.decide(
+        .init(continuous: true, magicMouse: true, dy: 2, option: true), settings: sideways,
+        excluded: false)
+        == .flip(vertical: false, horizontal: true))
+    // 合成的事件、拿不到设备的：不当成妙控鼠标
+    #expect(!ScrollTap.isMagicMouse(sender: 0))
+    #expect(!ScrollTap.isMagicMouse(sender: -1))
+  }
+
+  /// 就地反向对连续的（妙控鼠标的惯性那一段，探针原值 d1=2 pt1=27 fx1=2.7）同样三个都反，App 读到的精确距离也反了、阶段不变。
+  /// 只建事件、不发
+  @Test func negateFlipsContinuousEvent() throws {
+    let event = try #require(
+      CGEvent(
+        scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0)
+    )
+    event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+    event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2)
+    event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: 2)
+    event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: 27)
+    event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 2.7)
+    ScrollTap.negate(event, axis: 1)
+    #expect(event.getIntegerValueField(.scrollWheelEventDeltaAxis1) == -2)
+    #expect(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -27)
+    #expect(abs(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1) + 2.7) < 0.001)
+    let ns = try #require(NSEvent(cgEvent: event))
+    #expect(ns.hasPreciseScrollingDeltas)
+    #expect(ns.scrollingDeltaY == -27)
+    #expect(ns.momentumPhase == .changed)
   }
 
   /// 一格至少一行（系统加速在慢慢拨时给不到一行）；快拨时系统给的多行照算；滚动距离按百分比乘
@@ -102,6 +172,50 @@ struct SmoothScrollTests {
         == .flip(vertical: true, horizontal: true))
     // 停用的 App 里也不反
     #expect(S.decide(.init(dy: -1, option: true), settings: settings, excluded: true) == .pass)
+  }
+
+  /// issue #37：按着 ⌘ / ⌃ / ⌥ 拨的一格原样放过（缩放交给 App 和系统），滑着的那一段停下（不然一边缩放一边往下滚）。
+  /// 修饰键从真的 CGEvent 上取（只建不发）
+  @Test func modifierWheelsPassAndHalt() throws {
+    let settings = S.Settings()
+    func wheel(_ flags: CGEventFlags) throws -> S.Wheel {
+      let event = try #require(
+        CGEvent(
+          scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0,
+          wheel3: 0))
+      event.flags = flags
+      return ScrollTap.wheel(event, isMagicMouse: { _ in false })
+    }
+    let zooms: [CGEventFlags] = [
+      .maskCommand, .maskControl, .maskAlternate, [.maskCommand, .maskShift],
+    ]
+    for flags in zooms {
+      let zoom = try wheel(flags)
+      #expect(!zoom.continuous && !zoom.phased && zoom.dy == -1 && zoom.dx == 0)
+      let decision = S.decide(zoom, settings: settings, excluded: false)
+      #expect(decision == .pass)
+      #expect(S.halts(zoom, decision: decision))
+    }
+    // 不按修饰键的照样平滑、不停；按着 ⇧ 的换成左右、照样平滑
+    let plain = try wheel([])
+    let smooth = S.decide(plain, settings: settings, excluded: false)
+    #expect(smooth == .smooth(dx: 0, dy: -40, flipped: false))
+    #expect(!S.halts(plain, decision: smooth))
+    #expect(
+      S.decide(try wheel(.maskShift), settings: settings, excluded: false)
+        == .smooth(dx: -40, dy: 0, flipped: false))
+    // 触控板（连续的）一碰就停；没有距离的不连续事件不停
+    #expect(S.halts(.init(continuous: true), decision: .pass))
+    #expect(!S.halts(.init(), decision: .pass))
+  }
+
+  /// issue #37：钉图滚轮缩放，开着平滑滚动（一格变成一串没有手势阶段的像素增量，默认一行 40 点）和不开时一格一样大；
+  /// 触控板、妙控鼠标（带阶段）照旧
+  @Test func pinZoomMatchesSmoothedWheel() {
+    let line = PinPanel.zoomDelta(1, precise: false, phased: false)
+    #expect(line == 8)
+    #expect(PinPanel.zoomDelta(S.Settings().pointsPerLine, precise: true, phased: false) == line)
+    #expect(PinPanel.zoomDelta(40, precise: true, phased: true) == 40)
   }
 
   /// 平滑程度 0：不平滑，只反向
@@ -208,6 +322,87 @@ struct SmoothScrollTests {
     #expect(motion.remainingX == -5 && motion.remainingY == -10)
   }
 
+  /// 再拨一格换了地方（issue #50）：原来没滚完的扔掉、新地方只滚新拨的这一格；同一个地方（手晃几个点）接着叠、跟着最近那一格。
+  /// 别的进程、同一个进程里挪开 40 点以上（另一扇窗口、侧栏和正文）都算换了地方
+  @Test func motionDropsRemainderOnNewTarget() {
+    let right = S.Target(pid: 100, location: CGPoint(x: 900, y: 400))
+    var motion = S.Motion()
+    motion.add(dx: 0, dy: 120, to: right)
+    _ = motion.step(dt: 1.0 / 60, tau: 0.12)
+    let left = motion.remainingY
+    let jitter = S.Target(pid: 100, location: CGPoint(x: 920, y: 430))
+    motion.add(dx: 0, dy: 40, to: jitter)
+    #expect(motion.remainingY == left + 40 && motion.target == jitter)
+    let other = S.Target(pid: 200, location: CGPoint(x: 925, y: 430))
+    motion.add(dx: 0, dy: 40, to: other)
+    #expect(motion.remainingY == 40 && motion.target == other)
+    motion.add(dx: 10, dy: 0, to: S.Target(pid: 200, location: CGPoint(x: 300, y: 430)))
+    #expect(motion.remainingX == 10 && motion.remainingY == 0)
+    var sent = 0
+    while !motion.isIdle { sent += motion.step(dt: 1.0 / 60, tau: 0.12).dx }
+    #expect(sent == 10)
+  }
+
+  /// 会吞事件的拦截不收鼠标按下（企业微信点聊天卡片卡顿，2026-11-30：收了的话每一下点击都要等滚动线程回话）；
+  /// 按下只在只听的那个里
+  @Test func clicksAreOnlyListened() {
+    let clicks = ScrollTap.mask([.leftMouseDown, .rightMouseDown, .otherMouseDown])
+    #expect(ScrollTap.mask(ScrollTap.swallowedTypes) == ScrollTap.mask([.scrollWheel]))
+    #expect(ScrollTap.mask(ScrollTap.listenedTypes) == clicks)
+  }
+
+  /// 帧是最近那一格滚轮的拷贝（issue #50）：位置和系统记的目标都跟着那一格——滑着时鼠标挪走，帧还投到原处；距离、连续、
+  /// 修饰键清空、「方向已经翻过」和新建的像素滚动一样；时刻是现在；记号写在帧的事件源上（拷贝带着原滚轮的事件源，发出去时
+  /// 按事件源上的记号算，字段上写的留不住：liveProbe 实测，这里只能看事件源）。目标从那一格上读。只建事件、不发
+  @Test func frameFollowsLastWheel() throws {
+    let wheel = try #require(
+      CGEvent(
+        scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: -3, wheel2: 0, wheel3: 0
+      ))
+    wheel.location = CGPoint(x: 123, y: 456)
+    wheel.flags = .maskShift
+    wheel.setIntegerValueField(.eventTargetUnixProcessID, value: 4242)
+    wheel.setIntegerValueField(.scrollWheelEventScrollCount, value: 5)
+    #expect(ScrollTap.target(wheel) == S.Target(pid: 4242, location: CGPoint(x: 123, y: 456)))
+    let source = try #require(CGEventSource(stateID: .privateState))
+    let ints: [CGEventField] = [
+      .scrollWheelEventDeltaAxis1, .scrollWheelEventPointDeltaAxis1, .scrollWheelEventDeltaAxis2,
+      .scrollWheelEventPointDeltaAxis2, .scrollWheelEventIsContinuous, .scrollWheelEventScrollCount,
+      .eventSourceUserData,
+    ]
+    let doubles: [CGEventField] = [
+      .scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2,
+    ]
+    for (dx, dy) in [(0, 7), (0, -7), (5, 0), (-33, 120), (0, 1)] {
+      let frame = try #require(
+        ScrollTap.frame(
+          from: wheel, dx: dx, dy: dy, inverted: 1, marker: ScrollTap.ownMarker, source: source))
+      let fresh = try #require(
+        ScrollTap.frame(
+          from: nil, dx: dx, dy: dy, inverted: 1, marker: ScrollTap.ownMarker, source: source))
+      #expect(frame !== wheel)
+      #expect(frame.location == wheel.location)
+      #expect(ScrollTap.target(frame) == ScrollTap.target(wheel))
+      #expect(CGEventSource(event: frame)?.userData == ScrollTap.ownMarker)
+      for field in ints {
+        #expect(frame.getIntegerValueField(field) == fresh.getIntegerValueField(field), "\(field)")
+      }
+      for field in doubles {
+        #expect(frame.getDoubleValueField(field) == fresh.getDoubleValueField(field), "\(field)")
+      }
+      #expect(frame.flags == fresh.flags && !frame.flags.contains(.maskShift))
+      let ns = try #require(NSEvent(cgEvent: frame))
+      #expect(ns.scrollingDeltaY == CGFloat(dy) && ns.scrollingDeltaX == CGFloat(dx))
+      #expect(ns.hasPreciseScrollingDeltas && ns.isDirectionInvertedFromDevice)
+      #expect(abs(ns.timestamp - ProcessInfo.processInfo.systemUptime) < 1)
+    }
+    // 没有事件源时退回新建的（位置是现在的光标）
+    let bare = try #require(
+      ScrollTap.frame(
+        from: wheel, dx: 0, dy: 7, inverted: 0, marker: ScrollTap.ownMarker, source: nil))
+    #expect(bare.getIntegerValueField(.scrollWheelEventScrollCount) == 0)
+  }
+
   /// 线程被耽搁了很久：这一帧也只按 maxStep 放，不一下子跳到底
   @Test func longGapsAreCapped() {
     var motion = S.Motion()
@@ -279,6 +474,22 @@ struct SmoothScrollTests {
         == S.Settings(strength: 80, speed: 150, reverseVertical: true))
   }
 
+  /// 「滚动」页脚的恢复默认：只管两条滑块，回到的正是滚动用的默认值，反向开关不动（临时偏好域）
+  @Test func resetRestoresOnlySliders() throws {
+    #expect(SmoothScrollTab.resetKeys == [Prefs.smoothScrollStrength, Prefs.smoothScrollSpeed])
+    #expect(Prefs.defaults[Prefs.smoothScrollStrength] as? Int == S.Settings().strength)
+    #expect(Prefs.defaults[Prefs.smoothScrollSpeed] as? Int == S.Settings().speed)
+    let suite = "smooth-scroll-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(80, forKey: Prefs.smoothScrollStrength)
+    defaults.set(150, forKey: Prefs.smoothScrollSpeed)
+    defaults.set(true, forKey: Prefs.smoothScrollReverseVertical)
+    #expect(SettingsReset.differs(SmoothScrollTab.resetKeys, in: defaults))
+    _ = SettingsReset.reset(SmoothScrollTab.resetKeys, in: defaults, domain: suite)
+    #expect(SmoothScroll.settings(defaults) == S.Settings(reverseVertical: true))
+  }
+
   // MARK: 按需的实机自检
 
   /// 见文件头。合成的探针滚轮：3 行往下，应滑出 120 点
@@ -293,6 +504,8 @@ struct SmoothScrollTests {
     defaults.set(true, forKey: Feature.smoothScroll.prefsKey)
     let scroll = SmoothScroll(defaults: defaults)
     scroll.shared.state.withLock { $0.probe = true }
+    // 起之前本进程已有的拦截（片段展开没有输入监控时也有一个同掩码的只听鼠标按下）：下面按多出来的算
+    let before = Self.ownTaps()
     scroll.apply()
     defer {
       defaults.set(false, forKey: Feature.smoothScroll.prefsKey)
@@ -305,9 +518,25 @@ struct SmoothScrollTests {
     let listening = scroll.shared.isListening
     try #require(listening, "拦截没建起来")
 
+    // 系统记下的、本进程的拦截：滚动线程多建了两个——会吞的只收滚轮，三种鼠标按下在只听的那个里（企业微信点卡片卡顿）
+    let taps = Self.ownTaps()
+    print(
+      "smooth-scroll-probe 拦截 "
+        + taps.map { "\($0.listen ? "只听" : "会吞") 0x\(String($0.mask, radix: 16))" }
+        .joined(separator: "、") + "；输入监控 \(CGPreflightListenEventAccess())")
+    let added = { (listen: Bool, types: [CGEventType]) in
+      let count = { (list: [(listen: Bool, mask: CGEventMask)]) in
+        list.filter { $0.listen == listen && $0.mask == ScrollTap.mask(types) }.count
+      }
+      return count(taps) - count(before)
+    }
+    #expect(added(false, ScrollTap.swallowedTypes) == 1)
+    #expect(added(true, ScrollTap.listenedTypes) == 1)
+    #expect(!taps.contains { !$0.listen && $0.mask & ScrollTap.mask(ScrollTap.listenedTypes) != 0 })
+
     // 一格：第一帧多快、一共多远、多久滑完
     let posted = ProcessInfo.processInfo.systemUptime
-    try Self.postProbe(lines: -3)
+    let spot = try Self.postProbe(lines: -3)
     try await Task.sleep(for: .milliseconds(900))
     let frames = scroll.shared.state.withLock { state in
       defer { state.probeFrames = [] }
@@ -318,9 +547,13 @@ struct SmoothScrollTests {
     let span = (frames.last?.time ?? first.time) - first.time
     print(
       "smooth-scroll-probe 第一帧 \(Int((first.time - posted) * 1000)) ms，\(frames.count) 帧，"
-        + "共 \(total) 点，滑了 \(Int(span * 1000)) ms")
+        + "共 \(total) 点，滑了 \(Int(span * 1000)) ms；帧在 \(first.location)（探针那一格在 \(spot)），"
+        + "目标进程 \(first.targetPID)")
     #expect(total == -120)
     #expect(frames.allSatisfy { $0.dy <= 0 && $0.dx == 0 })
+    // issue #50：帧是那一格的拷贝、在它的位置；会话层加了注解的那一点上有目标进程（帧照它 postToPid）
+    #expect(frames.allSatisfy { $0.location == spot })
+    #expect(first.targetPID > 0)
     #expect(first.time - posted < 0.05)
     #expect(frames.count > 10 && span < 0.8)
 
@@ -349,8 +582,20 @@ struct SmoothScrollTests {
     #expect(scroll.status == .off)
   }
 
-  /// 带探针记号的合成滚轮（行单位：不连续，同鼠标滚轮）
-  private static func postProbe(lines: Int32) throws {
+  /// 本进程开着的事件拦截（只听不听、掩码），只读系统的列表
+  private static func ownTaps() -> [(listen: Bool, mask: CGEventMask)] {
+    var count: UInt32 = 0
+    CGGetEventTapList(0, nil, &count)
+    // 多留几格：两次调用之间别处可能又建了拦截
+    var list = [CGEventTapInformation](repeating: .init(), count: Int(count) + 16)
+    CGGetEventTapList(UInt32(list.count), &list, &count)
+    return list.prefix(Int(count))
+      .filter { $0.tappingProcess == getpid() && $0.enabled }
+      .map { ($0.options == .listenOnly, $0.eventsOfInterest) }
+  }
+
+  /// 带探针记号的合成滚轮（行单位：不连续，同鼠标滚轮）；返回它的位置（光标那里）
+  @discardableResult private static func postProbe(lines: Int32) throws -> CGPoint {
     let event = try #require(
       CGEvent(
         scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0,
@@ -359,6 +604,7 @@ struct SmoothScrollTests {
     event.flags = []
     event.setIntegerValueField(.eventSourceUserData, value: ScrollTap.probeMarker)
     event.post(tap: .cgSessionEventTap)
+    return event.location
   }
 
   /// 见文件头：只听不改，打印真滚轮给的值

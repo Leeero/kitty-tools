@@ -24,13 +24,17 @@ struct FeatureTests {
   }
 
   /// 每个动作恰好归一个功能，就是它所在那一节里的；每个功能至少一个动作（程序坞预览除外：它停在程序坞上就弹，
-  /// 没有快捷键，拍板 D1；访达右键也是，入口在访达里；睡眠关蓝牙也是，跟着睡眠自己动；平滑滚动也是，跟着滚轮自己动）；和设置页同名。打开主界面（全部功能的入口，2026-10-29）不归哪个功能；
+  /// 没有快捷键，拍板 D1；访达右键也是，入口在访达里；睡眠关蓝牙也是，跟着睡眠自己动；平滑滚动也是，跟着滚轮自己动；键位映射也是）；
+  /// 和设置页同名。打开主界面（全部功能的入口，2026-10-29）不归哪个功能；
   /// 打开刘海岛 2026-11-13 起归刘海岛插件（原来不归哪个功能）
   @Test func everyActionBelongsToOneFeature() {
     for feature in Feature.allCases {
       #expect(
         HotKeyAction.allCases.contains { $0.feature == feature }
-          == ![.dockPreview, .finderMenu, .bluetoothSnooze, .smoothScroll].contains(feature))
+          == ![
+            .dockPreview, .finderMenu, .bluetoothSnooze, .smoothScroll, .keyRemapping,
+            .trackpadGestures,
+          ].contains(feature))
       #expect(feature.page.rawValue == feature.rawValue)
     }
     #expect(HotKeyAction.screenshotTranslate.feature == .translate)
@@ -67,12 +71,22 @@ struct FeatureTests {
     let noShots = HotKeyAction.visibleSections(enabled: all.subtracting([.screenshot]))
     let records = noShots.first { $0.actions.contains(.screenRecord) }
     #expect(records?.title == "录制")
-    #expect(records?.actions == [.screenRecord, .audioRecord])
+    #expect(records?.actions == [.screenRecord, .audioRecord, .recordPause])
 
     // 一个功能一节的（翻译）关掉就整节没有
     let noTranslate = HotKeyAction.visibleSections(enabled: all.subtracting([.translate]))
     #expect(!noTranslate.contains { $0.title == "翻译" })
     #expect(noTranslate.count == full.count - 1)
+  }
+
+  /// 产品体检 B5：功能页「快捷键 ›」那一行带的主快捷键是快捷键页里这一族排最前的那一项
+  @Test func primaryHotKeyOfFeature() {
+    #expect(HotKeyAction.primary(of: .clipboard) == .clipboard)
+    #expect(HotKeyAction.primary(of: .launcher) == .launcher)
+    #expect(HotKeyAction.primary(of: .translate) == .selectionTranslate)
+    #expect(HotKeyAction.primary(of: .screenshot) == .screenshot)
+    #expect(HotKeyAction.primary(of: .record) == .screenRecord)
+    #expect(HotKeyAction.primary(of: .finderMenu) == nil)
   }
 
   /// 启动器的内置动作（和菜单栏同一份）：关掉的功能的动作、它那一节的菜单栏项、状态屏的各个状态都不列；
@@ -153,7 +167,7 @@ struct FeatureTests {
     #expect(none[0].globals.isEmpty && none[0].entries.count == 1)
   }
 
-  /// 新装（没看过任何一版）第一次启动把开关明写进偏好：常用的四个开、别的关（功能管理拍板 M4 M5）；已经存过的不动
+  /// 新装（没看过任何一版）第一次启动把开关明写进偏好：五个功能开、插件关（功能管理拍板 M4 M5，产品体检 A5 并进录制）；已经存过的不动
   /// （引导里改过、中途退出再开）；升级上来的（看过某一版，或 0.7.1 开过引导）一个都不写，没动过的照旧按 defaultOn
   @Test func seedsNewInstallOnly() throws {
     let suite = "kitty-test-\(UUID().uuidString)"
@@ -164,7 +178,7 @@ struct FeatureTests {
     Feature.seedNewInstall(defaults, domainName: suite)
     #expect(
       Feature.allCases.filter { stored()[$0.prefsKey] as? Bool == true }
-        == [.clipboard, .launcher, .translate, .screenshot, .notes])
+        == [.clipboard, .launcher, .translate, .screenshot, .record, .notes])
     #expect(Feature.allCases.allSatisfy { stored()[$0.prefsKey] is Bool })
     // 再来一次不变
     defaults.set(false, forKey: Feature.clipboard.prefsKey)
@@ -213,6 +227,7 @@ struct FeatureTests {
     #expect(
       Feature.allCases.filter { !$0.defaultOn } == [
         .dockPreview, .finderMenu, .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts,
+        .keyRemapping, .trackpadGestures,
       ])
     #expect(
       [Feature.notes, .reminders, .statusScreen, .launchpad, .island].allSatisfy {
@@ -262,9 +277,9 @@ struct FeatureTests {
     #expect(SettingsPage.page(for: "保持唤醒", current: .about) == .keepAwake)
     // 添加了之后搜它的词停在它自己那页，不落到「全部插件」
     #expect(SettingsPage.matching("访达右键", hidden: []) == [.finderMenu])
-    #expect(SettingsPage.finderMenu.section == .plugins)
+    #expect(SettingsPage.finderMenu.sidebarPage == .plugins)
     #expect(SettingsPage.page(for: "防息屏", current: .about) == .keepAwake)
     #expect(SettingsPage.matching("防息屏", hidden: []) == [.keepAwake])
-    #expect(SettingsPage.keepAwake.section == .plugins)
+    #expect(SettingsPage.keepAwake.sidebarPage == .plugins)
   }
 }

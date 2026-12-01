@@ -328,7 +328,7 @@ struct ShortcutsSheet: View {
           Entry("⌘K", "→", text: "打开 / 关闭操作菜单（→ 要在搜索词末尾按；在「移到收藏夹 ›」上按 → 或 ↩ 进去）"),
           Entry("←", text: "操作菜单开着、过滤词为空时回上一级 / 关掉它"),
           Entry("⌫", text: "搜索框为空时：选中最后一个筛选标签，再按一次删掉"),
-          Entry("⌘Y", text: "放大预览"),
+          Entry(String(localized: "空格"), "⌘Y", text: "放大预览 / 收回（空格要在搜索框没有字时按）"),
           Entry("⌘T", text: "翻译（文本，或识别出文字的图片）", needs: .translate),
           Entry("⌘O", text: "打开链接，或用默认 App 打开文件"),
           Entry("⌘R", text: "在访达中显示（文件）"),
@@ -436,7 +436,7 @@ struct ShortcutsSheet: View {
       Group(
         title: "截图 · 框选", symbol: HotKeyAction.screenshot.symbol, color: Style.Family.screenshot,
         features: [.screenshot, .translate, .record],
-        globals: [.screenshot, .screenshotLastRegion, .recognizeText],
+        globals: [.screenshot, .screenshotLastRegion, .delayedScreenshot, .recognizeText],
         entries: [
           Entry("⇧", text: "锁定比例（新框是正方形）"),
           Entry("⌥", text: "从中心拉框"),
@@ -479,7 +479,7 @@ struct ShortcutsSheet: View {
           Entry(key(.record), text: "录屏（选区不变；有标注时不切）", needs: .record),
           Entry(key(.recognize), text: "识字并拷贝"),
         ]),
-      // mac-overlay-panel §10 长截图；代码在 ScrollCapturePanel.keyDown
+      // mac-overlay-panel §10 长截图；键表在 ScrollCaptureHUD.sessionKeys（长截图期间临时挂的快捷键，面板不当 key）
       Group(
         title: "长截图", symbol: "arrow.up.and.down.text.horizontal", color: Style.Family.screenshot,
         features: [.screenshot],
@@ -505,7 +505,7 @@ struct ShortcutsSheet: View {
           Entry("↩", String(localized: "双击"), text: "改标注（录制的是用默认 App 打开）"),
           Entry("⌘C", text: "拷贝（画过标注的带标注；选着好几条时拷的是几个文件）"),
           Entry("⌘S", "⇧⌘S", text: "存储到快速保存目录（选着好几条就一起存）/ 另存为…（一条时）"),
-          Entry("⌘P", text: "钉到屏幕"),
+          Entry("T", text: "钉到屏幕"),
           Entry("⌘O", text: "识字并拷贝"),
           Entry("⇧⌘R", text: "在访达中显示（存过盘的、录制的那几条才有）"),
           Entry("⌘F", text: "搜索（搜来源 App 和种类）"),
@@ -550,7 +550,7 @@ struct ShortcutsSheet: View {
       // 倒数的 Esc 是 ScreenRecorder 临时注册的热键
       Group(
         title: "录屏", symbol: HotKeyAction.screenRecord.symbol, color: Style.Family.screenshot,
-        globals: [.screenRecord],
+        globals: [.screenRecord, .recordPause],
         entries: [
           Entry("↩", text: "开始录制（双击选区同样）"),
           Entry("Esc", text: "框选时逐级退出，最后取消；倒数中取消"),
@@ -588,7 +588,7 @@ struct ShortcutsSheet: View {
       // 新建便签、全部便签不设默认键，没设时那两行写「未设置」
       Group(
         title: "便签", symbol: HotKeyAction.noteAll.symbol, color: Style.Family.notes,
-        globals: [.noteCapture, .noteNew, .noteAll, .noteDeck],
+        globals: [.noteCapture, .noteNew, .noteAll, .noteDeck, .noteFromSelection],
         entries: [
           Entry("↩", text: "快速记一条里：记下"),
           Entry("⇧↩", "⌘↩", text: "快速记一条里：换行"),
@@ -695,6 +695,7 @@ struct ShortcutsSheet: View {
           Entry("Esc", "⌘W", text: "选状态时：不进了，关闭"),
           Entry("Esc", text: "进入之后按住 2 秒：退出"),
           Entry(text: "进入之后用鼠标按住屏幕底部的提示 2 秒：退出（动一下鼠标，提示就出现）"),
+          Entry(text: "不遮屏时：用鼠标按住屏幕顶上的胶囊 2 秒，或点菜单栏图标里的「退出」"),
           Entry("0–9", text: "设了退出密码时：按住满 2 秒后输入密码（⌫ 删一位，Esc 不输了）"),
         ]),
       // 启动台（第八族，2026-10-18；mac-launchpad）。全局键默认不设，没设时那一行写「未设置」；

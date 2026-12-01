@@ -3,7 +3,7 @@
 // 都比录制条窄，按中线摆的话 ✕ 和主圆钮三态来回漂；倒数没有圆钮，它的位置空着），整屏录制时在那块屏可见区底部居中、离底
 // 24 pt；拖过的位置按屏记在内存里（这次运行有效，不存偏好）。摆好之后宽度再变（换状态、计时多一位、出橙字）一律右边线不动。
 // - 倒数：[3 秒后开始] ｜ [✕ 取消]，数字 22 pt 圆体、每跳一个数 pop（0.85 → 1），点数字马上开始；
-// - 录制中：[● 0:12] ｜ [✕ 放弃][■ 停止]：红点 8 pt systemRed（语义色「录制中」）呼吸 1 ↔ 0.45（同一表面唯一的 ambient，
+// - 录制中：[● 0:12] ｜ [⏸] ｜ [✕ 放弃][■ 停止]（⏸ 是 issue #48 加的：暂停时红点换成暂停符号、计时变灰，同录音）：红点 8 pt systemRed（语义色「录制中」）呼吸 1 ↔ 0.45（同一表面唯一的 ambient，
 //   只在录制态挂、HUD 一收就摘；放在 CALayer 上由渲染服务跑，不占主线程）；计时和菜单栏停止项同一个时钟
 //   （ScreenRecorder.clock；按当前读数的位数留宽，到 10 分钟、1 小时各变宽一次、HUD 往左长），每秒变了的那几位数字滚过去
 //   ——图层自己排（Shell/Ticker.swift），
@@ -15,7 +15,7 @@
 // 录音（第 5 批，拍板 A1-a）是它的另一种形态（medium = .audio，会话在 AudioRecorder）：鼠标所在屏可见区底部居中、离底 24，
 // 从底边长出来（pop bounce 0.18，同录制条的长出；窗口四周留 24 pt 透明边、用 HUDBar 自绘的阴影，长出时不被窗口边切掉），[● 0:42][电平] ｜ [⏸] ｜ [✕][■]：电平是最近 3 s 的竖条（每帧直接设值），
 // 超过 −1 dB 的那根 systemOrange；开头 5 s 没听到声音时计时旁边出橙色「没听到声音」；暂停时红点换成暂停符号、计时和电平变灰。
-// 录系统声音（第 6 批，来源是系统声音 / 两者，走录屏管线）不能暂停：⏸ 留在原位置灰（0.35），提示「录系统声音时不能暂停」；
+// 录系统声音（第 6 批，来源是系统声音 / 两者，走录屏管线）也能暂停（issue #48，引擎分段）；
 // 「两者」录着时麦克风断开，「没听到声音」那个位置换成橙字「麦克风断开了」。
 // 录音的待录态（手测反馈第 3 批，State.ready：按录音快捷键先出控制条、还没录）：[系统声音][麦克风] ｜ [✕ 关闭][● 开始]，
 // 两个来源开关是录制条的 ToggleButton（同样的符号、配色、.replace 过渡和提示），读写录音来源的偏好（至少留一个），和
@@ -74,14 +74,14 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
   /// 录屏还是录音的 HUD（录音第 5 批：没有倒数，多电平和暂停）
   let medium: ScreenRecorder.Medium
   private(set) var state: State
-  /// 录音暂停着
+  /// 暂停着（录音、录屏，issue #48）
   private(set) var isPaused = false
   private var discard = Discard()
   private let reading = Reading()
   private let stopTip: String
   private let startTip: String
-  /// 倒数的 Esc 注册上了：✕ 的提示才写「（Esc）」
-  private let escapes: Bool
+  /// 倒数（录音待录，第五轮体检 A3）的 Esc 注册上了：✕ 的提示才写「（Esc）」。待录时前台换了 App 会注销（setEscapes）
+  private var escapes: Bool
   /// 倒数的读数是个按钮（点了马上开始），录制中的读数（红点 + 计时）只是显示
   private lazy var countdownButton = makeCountdownButton()
   private lazy var clock = makeClock()
@@ -101,12 +101,12 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
   private let microphoneIcon = SoundIcon()
   private lazy var sound = makeSound()
   private let dot = Dot()
-  /// 录音：电平、暂停钮、暂停时顶替红点的暂停符号、「没听到声音」
+  /// 录音：电平、「没听到声音」；录音和录屏（issue #48）：暂停钮、暂停时顶替红点的暂停符号
   private lazy var meter = LevelMeter()
   private lazy var pauseButton = barButton(
-    NSImage(systemSymbolName: "pause.fill", accessibilityDescription: String(localized: "暂停录音"))!,
-    tip: String(localized: "暂停录音"), label: String(localized: "暂停录音"),
-    action: #selector(pauseClicked(_:)), size: CGSize(width: 32, height: 32))
+    NSImage(systemSymbolName: "pause.fill", accessibilityDescription: pauseName(false))!,
+    tip: pauseName(false), label: pauseName(false),
+    action: #selector(pauseClicked(_:)), size: CGSize(width: 32, height: 32), shifted: true)
   private lazy var pauseSeparator = barSeparator()
   private lazy var pauseMark = makePauseMark()
   private lazy var silence = makeSilence()
@@ -162,11 +162,10 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
 
   /// stopKey：录屏 / 录音快捷键（停止钮、录音待录时开始钮的提示里写它；没绑定 nil）；escapes：倒数的 Esc 注册上了；
   /// systemAudio / microphone：这次录不录（录屏录制中的声音状态）；medium：录屏还是录音（录音没有倒数，有待录）；
-  /// pausable：录音能不能暂停（录系统声音时不能，⏸ 置灰；从待录开始的到时再 setPausable）；defaults：录音待录时的来源开关
-  /// 读写哪个偏好域（单测 / 截图自检换成临时域）
+  /// defaults：录音待录时的来源开关读写哪个偏好域（单测 / 截图自检换成临时域）
   init(
     state: State, stopKey: String?, escapes: Bool = false, systemAudio: Bool = false,
-    microphone: Bool = false, medium: ScreenRecorder.Medium = .screen, pausable: Bool = true,
+    microphone: Bool = false, medium: ScreenRecorder.Medium = .screen,
     defaults: UserDefaults = .standard
   ) {
     self.state = state
@@ -209,7 +208,6 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
     // 录屏不倒数：HUD 一建出来就是录制态、马上接在录制条的位置，■ 落在录制条上刚点过的 ● 那里（同录音的
     // 待录 → 录制，ignoresStop）
     if medium == .screen, case .recording = state { swappedAt = .now }
-    if !pausable { setPausable(false) }
     // 待录时别处改了来源（设置 › 录制）：开关跟着重画，不然画的和按开始时读到的对不上
     if state == .ready {
       sourceObserver = NotificationCenter.default.addObserver(
@@ -315,7 +313,8 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
       case (.recording, .audio):
         [clock, meter, separator, pauseButton, pauseSeparator, closeButton, stopButton]
       case (.recording, .screen):
-        [clock] + (systemAudio || microphone ? [sound] : []) + [separator, closeButton, stopButton]
+        [clock] + (systemAudio || microphone ? [sound] : [])
+          + [separator, pauseButton, pauseSeparator, closeButton, stopButton]
       }
     views.forEach(stack.addArrangedSubview)
     // 右端是强调色圆钮（● / ■）：多留一点边、和 ✕ 隔开一点（同录制条）。倒数没有圆钮，把它的位置空出来——
@@ -403,29 +402,33 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
     }
   }
 
-  /// 录音能不能暂停。录屏管线（录系统声音，SCRecordingOutput）没有暂停：⏸ 位置不变、置灰，提示为什么（隐藏的话 HUD 宽度
-  /// 随来源变，也看不出为什么没有）
-  func setPausable(_ pausable: Bool) {
-    guard medium == .audio else { return }
-    pauseButton.isEnabled = pausable
-    pauseButton.toolTip =
-      pausable ? String(localized: "暂停录音") : String(localized: "录系统声音时不能暂停")
+  /// 暂停钮的名字（提示、旁白）：录屏「暂停录屏 / 继续录屏」，录音「暂停录音 / 继续录音」
+  private func pauseName(_ paused: Bool) -> String {
+    switch (medium, paused) {
+    case (.screen, false): String(localized: "暂停录屏")
+    case (.screen, true): String(localized: "继续录屏")
+    case (.audio, false): String(localized: "暂停录音")
+    case (.audio, true): String(localized: "继续录音")
+    }
   }
 
   /// 电平（最近 3 s，旧 → 新，dB）：每帧直接换（instant），减弱动态效果时照样更新
   func updateMeter(_ levels: [Float]) { meter.levels = levels }
 
-  /// 暂停 / 继续：红点换成暂停符号（再次文字色）、红点不呼吸，计时变灰、电平冻结变灰；暂停钮换成 ▶「继续录音」
+  /// 暂停 / 继续：红点换成暂停符号（再次文字色）、红点不呼吸，计时变灰、电平冻结变灰（录音）；暂停钮换成 ▶「继续录音 /
+  /// 继续录屏」
   func setPaused(_ paused: Bool) {
-    guard medium == .audio, paused != isPaused else { return }
+    guard paused != isPaused else { return }
     isPaused = paused
     dot.isHidden = paused
     pauseMark.isHidden = !paused
     if paused { dot.stop() } else { dot.start() }
-    meter.isPaused = paused
-    let name = paused ? String(localized: "继续录音") : String(localized: "暂停录音")
-    pauseButton.image = NSImage(
-      systemSymbolName: paused ? "play.fill" : "pause.fill", accessibilityDescription: name)
+    if medium == .audio { meter.isPaused = paused }
+    let name = pauseName(paused)
+    let symbol = paused ? "play.fill" : "pause.fill"
+    pauseButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
+    // 「继续」的三角往右挪、暂停不挪（产品体检 V1；15 是栏按钮的字号）
+    pauseButton.imageShift = Style.opticalOffset(symbol, size: 15)
     pauseButton.toolTip = name
     pauseButton.setAccessibilityLabel(name)
     applyClock()
@@ -458,6 +461,12 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
 
   /// ✕ 的样子：倒数时「取消」，待录时「关闭」（点一下就关，没有东西可放弃），录制中「放弃录制」（录音「放弃录音」），
   /// 上膛后变红「再点一次放弃」
+  /// 临时 Esc 注销了（录音待录时前台换了 App）：✕ 的提示不再写「（Esc）」
+  func setEscapes(_ on: Bool) {
+    escapes = on
+    applyClose()
+  }
+
   private func applyClose() {
     let armed = discard.isArmed(at: .now)
     let discardName = medium == .audio ? String(localized: "放弃录音") : String(localized: "放弃录制")
@@ -465,7 +474,8 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
       switch state {
       case .countdown:
         (String(localized: "取消"), escapes ? String(localized: "取消（Esc）") : String(localized: "取消"))
-      case .ready: (String(localized: "关闭"), String(localized: "关闭"))
+      case .ready:
+        (String(localized: "关闭"), escapes ? String(localized: "关闭（Esc）") : String(localized: "关闭"))
       case .recording:
         armed
           ? (String(localized: "再点一次放弃"), String(localized: "再点一次放弃，不会保存"))
@@ -486,7 +496,7 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
     case .startNow: countdownButton
     case .cancel, .discard: closeButton
     case .stop: stopButton
-    case .pause: medium == .audio ? pauseButton : nil
+    case .pause: pauseButton
     case .start: medium == .audio ? startButton : nil
     case .systemAudio: medium == .audio ? systemButton : nil
     case .microphone: medium == .audio ? microphoneButton : nil
@@ -609,7 +619,8 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
     button.addSubview(host)
     // 宿主的宽取到整点：SwiftUI 排出来的读数不是整点宽，栏宽往上取整后多出来的零点几点会落在栏的右端——✕ 离右边线
     // 就比录制条、录制态的远一点（右边线对齐后三态的 ✕ 要在同一个位置）。
-    // ponytail: 宽度按建的时候的读数定：倒数最多 5 秒、数字等宽，位数不会变；要支持两位数的倒数就在位数变了时重量
+    // ponytail: 宽度按建的时候的读数定：录屏倒数最多 5 秒、数字等宽，位数不会变；延时截图的 10 秒（ShotCountdown）按「10」
+    // 量，数到个位时数字两边各空出半个字宽。要贴着读数就在位数变了时重量
     let width = host.fittingSize.width.rounded(.up)
     NSLayoutConstraint.activate([
       host.widthAnchor.constraint(equalToConstant: width),
@@ -621,7 +632,7 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
     return button
   }
 
-  /// 录制中的读数：红点 + 计时（录音另有暂停时顶替红点的暂停符号、计时后面的「没听到声音」，平时藏着、不占宽度）
+  /// 录制中的读数：红点 + 计时（暂停时顶替红点的暂停符号、录音计时后面的「没听到声音」，平时藏着、不占宽度）
   private func makeClock() -> NSView {
     // 宽度跟着当前读数的位数走（applyClock 设），高是一行
     clockWidth.isActive = true
@@ -630,7 +641,7 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
     ).isActive = true
     clockText.setAccessibilityElement(false)  // 读数在 HUD 的值里
     let row = NSStackView(
-      views: medium == .audio ? [dot, pauseMark, clockText, silence] : [dot, clockText])
+      views: [dot, pauseMark, clockText] + (medium == .audio ? [silence] : []))
     row.spacing = 6
     row.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 6)
     row.detachesHiddenViews = true
