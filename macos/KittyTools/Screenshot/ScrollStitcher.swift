@@ -683,8 +683,9 @@ struct ScrollStitcher {
   /// 逐字节对不上时和上一帧比的退路：滚动停在小数像素上的界面（网页内核的 App：Claude、Chrome、VS Code……2026-10-17
   /// 用户在 macOS 27 上报「一直对不上」，实测滚过之后有字的行没有一行逐字节相同，最佳整像素位移下每像素平均差 0.2–1 级）
   /// 文字按小数位置重画，抗锯齿的边每帧都不一样。按每行的分段亮度和比：某个位移下每像素平均差不超过 fuzzyTolerance 级的
-  /// 有字行算一票，规矩同 match（原地没变的行不投），另要占重叠部分有字行的 fuzzyShare；第二名只算离开最高票 3 行以上的
-  /// （小数位移让相邻一两行也对得上）。真实帧上对的位移拿七成以上的票，第二名不到它的四分之一；一次约 15 ms。
+  /// 有字行算一票（原地没变的行不投），另要占重叠部分有字行的 fuzzyShare（0.5）。**不用「最高票 ≥ 第二名 2 倍」**：
+  /// fuzzy 的信封是宽松的，一行能同时投给好几个位移，票数重叠，「第二名」不是干净的竞争候选——真机日志里对的位移
+  /// 347/190/392（88% 的行），按 2 倍算就误否。第二名只算离开最高票 3 行以上的（小数位移让相邻一两行也对得上）。一次约 15 ms。
   /// 「落在两行之间」两个方向都认（2026-11-26 issue #57）：上一帧停在小数位置（字是糊开的）、这一帧停在整像素（字是实的）时，
   /// 新帧的行不在上一帧任何两行之间，倒过来上一帧的行在新帧两行之间——只认一个方向时往上翻一半对不上。
   /// 整像素滚动时相邻两个位移（dy - 1 落在后一行上、dy 落在前一行上）票一样多，取后一个（原来取前一个，每道接缝多一行）。
@@ -771,10 +772,10 @@ struct ScrollStitcher {
     defer { attempts.append(attempt) }
     guard votes >= minVotes else { return nil }
     var shift = dy
+    // fuzzy 的投票会重叠：一行能同时投给好几个位移（信封是宽松的，见文件头），「最高票 ≥ 第二名的 2 倍」不适用——
+    // 正确的位移常常只拿到多数、不到 2 倍（真机日志 347/190/392）。判据改成下面「占重叠有字行的一半」（fuzzyShare）。
     if let checked = verify(a, b, tally: tally, hint: hint, attempt: &attempt) {
       shift = checked
-    } else if votes < minLead * second {
-      return nil
     }
     let overlap = voters.filter { (0..<height).contains($0 + shift) }
     let support = tally[shift + height]
