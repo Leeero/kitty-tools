@@ -176,6 +176,22 @@ struct ScrollStitcherTests {
       stitcher.makeImage(), top: 100, bottom: 470 + Self.height, topFrame: first, bottomFrame: last)
   }
 
+  @Test func trustedOffsetSkipsMatching() throws {
+    // 已知偏移（AX 读回的滚动条位置）直接摆帧、不走匹配：滚 40 行就按 40 拼，长图逐字节对得上
+    let first = Self.frame(at: 100)
+    var stitcher = try Self.stitcher(first)
+    let last = Self.frame(at: 140)
+    guard case .moved(let grown) = stitcher.add(Self.image(last), trusted: 40) else {
+      Issue.record("trusted 40 没拼上")
+      return
+    }
+    #expect(grown == 40)
+    Self.expect(
+      stitcher.makeImage(), top: 100, bottom: 140 + Self.height, topFrame: first, bottomFrame: last)
+    // 位置没动：trusted 0 当没滚（动画 / 光标），不拼
+    #expect(stitcher.add(Self.image(Self.frame(at: 140, caret: true)), trusted: 0) == .unchanged)
+  }
+
   @Test func stitchesLargeRegionAtMaxLead() throws {
     // 2026-11-06 用户：选区框大了反复「对不上」。根因在自动滚动不等拼接（ScrollCapture.room），这里锁住另一头：
     // 整屏那么高的选区（2 倍屏约 1400 像素），每步滚出允许的最大领先（半个选区高）或差一点，吸顶栏、闪烁的页脚照样

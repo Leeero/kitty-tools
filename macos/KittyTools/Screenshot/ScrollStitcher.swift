@@ -185,8 +185,10 @@ struct ScrollStitcher {
   }
 
   /// 接一帧（尺寸必须和第一帧相同）：当场算帧再接（单测、截图自检用；长截图会话在主线程外算帧，见 frame(_:layout:)）
-  mutating func add(_ image: CGImage, heading: Int = 0, preferred: Int? = nil) -> Outcome {
-    add(Frame(image, layout: layout), heading: heading, preferred: preferred)
+  mutating func add(
+    _ image: CGImage, heading: Int = 0, preferred: Int? = nil, trusted: Int? = nil
+  ) -> Outcome {
+    add(Frame(image, layout: layout), heading: heading, preferred: preferred, trusted: trusted)
   }
 
   /// 算一帧要的东西（拷像素、逐行哈希、分段亮度和）只看这几样，带到主线程外去算
@@ -205,8 +207,11 @@ struct ScrollStitcher {
     Frame(image, layout: layout)
   }
 
-  /// 接一帧算好的（nil：尺寸不对、画不进位图）。heading：自动滚动时往哪边滚（见 Hint）
-  mutating func add(_ frame: Frame?, heading: Int = 0, preferred: Int? = nil) -> Outcome {
+  /// 接一帧算好的（nil：尺寸不对、画不进位图）。heading：自动滚动时往哪边滚（见 Hint）；
+  /// preferred：位移先验，候选一样时挑离它最近的（tie-break 用）；trusted：AX 读回的精确位移，给定时跳过匹配直接按它拼
+  mutating func add(
+    _ frame: Frame?, heading: Int = 0, preferred: Int? = nil, trusted: Int? = nil
+  ) -> Outcome {
     attempts = []
     guard let frame else { return .lost }
     let a = reference.hashes
@@ -222,28 +227,40 @@ struct ScrollStitcher {
     let hint = Hint(
       band: (shifted.first ?? 0)..<((shifted.last ?? -1) + 1), heading: heading,
       preferred: preferred)
-    var found =
-      Self.match(
-        from: reference, to: frame, hint: hint, attempts: &attempts)
-      ?? Self.stripeMatch(
-        from: reference, to: frame, hint: hint, attempts: &attempts)
-    if found == nil {
-      // 先试网页内核的容差匹配：小滚动区半像素滚动时，整行逐字节对不上，但只在小区域的列上仍有稳定位移；
-      // 大片原地不动的静止内容不能先挡住它（2026-12-04 小滚动区半像素嵌套）
+    var found: Match?
+    if let trusted, trusted != 0 {
+      // 已知偏移（AX 读回的滚动条位置）：跳过匹配，直接按这个 dy 拼，再按逐字节相同的行估吸顶栏 / 页脚
+      let overlap = max(0, -trusted)..<min(height, height - trusted)
+      let matched = overlap.filter { b[$0] == a[$0 + trusted] }
+      found = Match(
+        dy: trusted, overlap: overlap, first: matched.first ?? 0, last: matched.last ?? height - 1)
+    } else if trusted == 0 {
+      // 滚动条位置没动：画面变了只是动画 / 光标，不是滚动
+      return .unchanged
+    } else {
       found =
-        relocate(frame, attempts: &attempts)
-        ?? Self.fuzzyMatch(
-          from: reference, to: frame, hint: hint, attempts: &attempts
-        )
-      // 位置没变：原地变回了画布上更早的样子（.moved 的位移不会是 0，自动滚动拿它当除数）
-      if found?.dy == 0 { return .unchanged }
+        Self.match(
+          from: reference, to: frame, hint: hint, attempts: &attempts)
+        ?? Self.stripeMatch(
+          from: reference, to: frame, hint: hint, attempts: &attempts)
       if found == nil {
-        let ink = (0..<height).count { reference.ink[$0] }
-        let still = (0..<height).count { reference.ink[$0] && a[$0] == b[$0] }
-        if Double(changed) < Self.quietShare * Double(height)
-          || Double(still) > Self.stillShare * Double(ink)
-        {
-          return .unchanged
+        // 先试网页内核的容差匹配：小滚动区半像素滚动时，整行逐字节对不上，但只在小区域的列上仍有稳定位移；
+        // 大片原地不动的静止内容不能先挡住它（2026-12-04 小滚动区半像素嵌套）
+        found =
+          relocate(frame, attempts: &attempts)
+          ?? Self.fuzzyMatch(
+            from: reference, to: frame, hint: hint, attempts: &attempts
+          )
+        // 位置没变：原地变回了画布上更早的样子（.moved 的位移不会是 0，自动滚动拿它当除数）
+        if found?.dy == 0 { return .unchanged }
+        if found == nil {
+          let ink = (0..<height).count { reference.ink[$0] }
+          let still = (0..<height).count { reference.ink[$0] && a[$0] == b[$0] }
+          if Double(changed) < Self.quietShare * Double(height)
+            || Double(still) > Self.stillShare * Double(ink)
+          {
+            return .unchanged
+          }
         }
       }
     }

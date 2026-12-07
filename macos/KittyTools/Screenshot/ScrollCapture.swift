@@ -98,8 +98,8 @@ final class ScrollCapture {
   private var captureStopped = false
   /// AX 滚动位置传感器：读不到（没授权 / 不暴露滚动条）时 nil，纯像素匹配兜底
   private var sensor: ScrollOffsetSensor?
-  /// 上一次成功接上的那一帧开截时的滚动条位置（学比例 → 像素用）
-  private var referenceFraction: Double?
+  /// 上一帧读回的滚动条位置（算两帧之间的精确位移、学比例 → 像素用）
+  private var previousOffset: ScrollOffsetReader.Offset?
 
   private init(region: CGRect, screen: NSScreen) async throws {
     scale = screen.backingScaleFactor
@@ -238,10 +238,9 @@ final class ScrollCapture {
         postedAtCapture = shot.posted
         let frame = await ScrollStitcher.frame(shot.image, layout: stitcher.layout)
         guard continuation != nil else { return }
-        // AX 读回的滚动条位置：算一个位移先验给拼接器（候选一样时挑离先验最近的）。读在主线、一次约 1 ms
-        // （同 ElementFinder），读不到就 nil，纯像素匹配兜底
-        let fraction =
-          isAutoScrolling ? ScrollOffsetReader.read(at: readPoint, pid: nil)?.fraction : nil
+        // AX 读回的滚动条位置。读在主线、一次约 1 ms（同 ElementFinder），读不到就 nil，纯像素匹配兜底
+        let offset = isAutoScrolling ? ScrollOffsetReader.read(at: readPoint, pid: nil) : nil
+        let fraction = offset?.fraction
         var preferred: Int? = nil
         if let fraction, var sensor = sensor {
           if let delta = sensor.update(fraction: fraction) {
@@ -249,13 +248,24 @@ final class ScrollCapture {
           }
           self.sensor = sensor
         }
+        // 已知偏移（根治路径）：读回了内容高度时，两帧之间的精确位移 = 比例差 ×（内容高 − 视口高），
+        // 直接摆帧、跳过像素匹配。读不到内容高就退回上面的先验 + 像素匹配
+        var trusted: Int? = nil
+        if let offset, let previous = previousOffset,
+          let content = offset.contentHeight ?? previous.contentHeight,
+          content > Double(offset.frame.height)
+        {
+          let span = content - Double(offset.frame.height)
+          trusted = Int(((offset.fraction - previous.fraction) * span).rounded())
+        }
         var outcome = stitcher.add(
-          frame, heading: isAutoScrolling ? Int(direction) : 0, preferred: preferred)
-        // 接上了就从匹配出的像素位移学比例 → 像素，给之后的先验用
-        if case .moved = outcome, let fraction, let reference = referenceFraction {
+          frame, heading: isAutoScrolling ? Int(direction) : 0, preferred: preferred,
+          trusted: trusted)
+        // 接上了就从匹配出的像素位移学比例 → 像素，给之后的先验用（已知偏移路径下这是兜底）
+        if case .moved = outcome, let fraction, let reference = previousOffset?.fraction {
           sensor?.learn(dy: stitcher.lastShift, fractionDelta: fraction - reference)
         }
-        if case .moved = outcome { referenceFraction = fraction }
+        if case .moved = outcome { previousOffset = offset }
         if Self.restarts(outcome, hasScrolled: hasScrolled, stitched: counts.moved > 0) {
           stitcher.restart(from: frame)
           outcome = .unchanged
@@ -496,10 +506,13 @@ final class ScrollCapture {
     if let initial = ScrollOffsetReader.read(at: readPoint, pid: nil) {
       sensor = ScrollOffsetSensor()
       _ = sensor?.update(fraction: initial.fraction)
-      referenceFraction = initial.fraction
+      previousOffset = initial
+      Log.scroll.notice(
+        "AX 偏移：fraction=\(initial.fraction)，视口 \(Int(initial.frame.height))，内容高 \(initial.contentHeight.map { Int($0) } ?? -1)"
+      )
     } else {
       sensor = nil
-      referenceFraction = nil
+      previousOffset = nil
     }
     notice = nil
     isAutoScrolling = true
@@ -525,7 +538,7 @@ final class ScrollCapture {
     panel.hudView.onFrame = nil
     panel.hudView.isAutoScrolling = false
     sensor = nil
-    referenceFraction = nil
+    previousOffset = nil
     updateStatus()
   }
 
