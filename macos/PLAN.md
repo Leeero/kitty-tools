@@ -1610,6 +1610,12 @@ https://claude.ai/artifact/NQLWKFVipMqoqDabJ2ZQTf 当时没回，11-18 拍板页
   免得大片静止文字把小块半像素滚动挡掉；逐字节 / 分段投票没有第二个候选（second 是 0）时要求这个位移占重叠过半（`clear`），
   挡住恰好对上的几行凑出的假位移。单测 `ScrollSpeedTests.unknownBandStartsWithSmallProbes`、
   `ScrollStitcherTests.stitchesFractionalNestedRegionBesideStillText`；真机 HANDTEST「长截图页面里的小滚动区」第 6 条。
+- 后续（2026-12-07，用户「AX 读偏移」）：根治方向是让滚动偏移从「像素反推」变成「读出来的」。自动滚动时用辅助功能读
+  光标下可滚动区域的滚动条位置（`ScrollOffsetReader.read`，0..1，读不到 nil 纯像素匹配兜底），从成功匹配的像素位移学出
+  「比例 → 像素」（`ScrollOffsetSensor`，纯状态），给拼接器一个位移先验 `preferred`——只在候选位移一样时挑离先验最近的
+  （`ScrollStitcher.add(preferred:)` → `verify` 的 tie-break）。滚轮照旧从 HID 层发、画面照旧像素匹配，AX 只是给像素匹配
+  一个已知偏移去对齐，不是替代它。全项目编译与 `ScrollOffsetSensorTests` 由 fork 的 ci-dmg CI 验证过；AX 真机读取待
+  HANDTEST「长截图读滚动条位置」。下一步（可选）：读到滚动条位置时用「到没到头」直接停、不再靠画面连续几帧不动猜。
 
 ### 长截图：聊天窗口、Office 类一直「对不上」（issue #57，2026-11-26）
 
