@@ -524,7 +524,8 @@ struct ScrollStitcher {
     defer { attempts.append(attempt) }
     guard votes >= minVotes else { return nil }
     var shift = dy
-    if let checked = verify(a, b, tally: tally, hint: hint, attempt: &attempt) {
+    let verified = verify(a, b, tally: tally, hint: hint, attempt: &attempt)
+    if let checked = verified {
       shift = checked
     } else if votes < minLead * second {
       return nil
@@ -535,12 +536,18 @@ struct ScrollStitcher {
       (0..<height).contains($0 + shift) && a.hashes[$0 + shift] != b.hashes[$0 + shift]
     }
     let support = tally[shift + height]
-    // 没有第二个候选（second 是 0）时，这一个位移得说清大半重叠才算数：小区域半像素滚动时，
-    // 恰好对上的几行会凑出一个没人竞争的假位移（票只有两成多），挡住后面更可靠的容差匹配
-    let clear = second > 0 || Double(support) * 2 >= Double(overlap.count)
-    guard
-      shift != 0, support >= minVotes, Double(support) >= minShare * Double(overlap.count), clear
-    else { return nil }
+    // 复核（verify）已经按实际像素误差确认过这个位移：重复内容（斑马纹、同字消息）给不出多数票，
+    // 票数占比/领先门槛不再卡它，只保留非零和最低票数
+    if verified != nil {
+      guard shift != 0, support >= minVotes else { return nil }
+    } else {
+      // 没有第二个候选（second 是 0）时，这一个位移得说清大半重叠才算数：小区域半像素滚动时，
+      // 恰好对上的几行会凑出一个没人竞争的假位移（票只有两成多），挡住后面更可靠的容差匹配
+      let clear = second > 0 || Double(support) * 2 >= Double(overlap.count)
+      guard
+        shift != 0, support >= minVotes, Double(support) >= minShare * Double(overlap.count), clear
+      else { return nil }
+    }
     let matched = overlap.filter { b.hashes[$0] == a.hashes[$0 + shift] }
     return Match(
       dy: shift, overlap: max(0, -shift)..<min(height, height - shift),
@@ -580,7 +587,8 @@ struct ScrollStitcher {
     }
     guard votes >= minVotes else { return nil }
     var shift = dy
-    if let checked = verify(a, b, tally: tally, hint: hint, attempt: &attempt) {
+    let verified = verify(a, b, tally: tally, hint: hint, attempt: &attempt)
+    if let checked = verified {
       shift = checked
     } else if votes < minLead * second {
       return nil
@@ -592,10 +600,14 @@ struct ScrollStitcher {
     func hit(_ key: Int) -> Bool { hit(key, shift) }
     let counted = living(overlap, stripes: stripes, matched: hit)
     let support = tally[shift + height]
-    let clear = second > 0 || Double(support) * 2 >= Double(counted.count)
-    guard shift != 0, support >= minVotes, !counted.isEmpty,
-      Double(support) >= minShare * Double(counted.count), clear
-    else { return nil }
+    if verified != nil {
+      guard shift != 0, support >= minVotes else { return nil }
+    } else {
+      let clear = second > 0 || Double(support) * 2 >= Double(counted.count)
+      guard shift != 0, support >= minVotes, !counted.isEmpty,
+        Double(support) >= minShare * Double(counted.count), clear
+      else { return nil }
+    }
     let matched = overlap.filter(hit)
     return Match(
       dy: shift, overlap: max(0, -shift)..<min(height, height - shift),
