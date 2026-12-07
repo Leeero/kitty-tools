@@ -1605,6 +1605,11 @@ https://claude.ai/artifact/NQLWKFVipMqoqDabJ2ZQTf 当时没回，11-18 拍板页
 - 已知：选区里静止的部分有字时，一次滚出这块会被 `stillShare` 先当成「画面没动」（手动模式下什么都不发生、自动模式
   3 帧后报「已经滚到底了」），不硬接；节奏改成按这一块之后基本碰不到，没另外改（离线验证里锁着「不硬接」）。
   量出来的这块只短不长（留白行不算变过），短一点只是滚得更稳。手测 HANDTEST「长截图页面里的小滚动区」。
+- 后续（2026-12-04，用户「能彻底修复吗」）：冷启动不再按整个选区发滚轮——还没量出这一块时按 `ScrollCapture.startupHeight`
+  （80 点）封速度与领先上限（否则第一次拼上前就滚过那一小块、之后永远量不出来）；容差匹配挪到「原地没动」判断之前，
+  免得大片静止文字把小块半像素滚动挡掉；逐字节 / 分段投票没有第二个候选（second 是 0）时要求这个位移占重叠过半（`clear`），
+  挡住恰好对上的几行凑出的假位移。单测 `ScrollSpeedTests.unknownBandStartsWithSmallProbes`、
+  `ScrollStitcherTests.stitchesFractionalNestedRegionBesideStillText`；真机 HANDTEST「长截图页面里的小滚动区」第 6 条。
 
 ### 长截图：聊天窗口、Office 类一直「对不上」（issue #57，2026-11-26）
 
