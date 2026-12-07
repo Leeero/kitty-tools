@@ -508,6 +508,49 @@ struct ScrollStitcherTests {
     return image(bytes)
   }
 
+  @Test func stitchesFractionalNestedRegionBesideStillText() throws {
+    // 一块半像素滚动的小区域，选区上下都是有字的静止内容。静止内容占多数时不能先把它当成「只是原地变了」；
+    // 容差匹配应只投小区域的票，不降低最高票领先第二名的门槛
+    let band = 20..<120
+    let rowBytes = Self.width * 4
+    func frame(_ offset: Double) -> CGImage {
+      let base = Int(offset)
+      var bytes = [UInt8](repeating: 255, count: rowBytes * Self.height)
+      for y in 0..<Self.height {
+        if band.contains(y) {
+          let row = base + (y - band.lowerBound)
+          if offset == Double(base) {
+            bytes.replaceSubrange(
+              y * rowBytes..<(y + 1) * rowBytes,
+              with: Self.strokes[row * rowBytes..<(row + 1) * rowBytes])
+          } else {
+            for index in 0..<rowBytes where index % 4 != 3 {
+              bytes[y * rowBytes + index] = UInt8(
+                (Int(Self.strokes[row * rowBytes + index])
+                  + Int(Self.strokes[(row + 1) * rowBytes + index])) / 2)
+            }
+          }
+        } else {
+          bytes.replaceSubrange(
+            y * rowBytes..<(y + 1) * rowBytes,
+            with: Self.strokes[(y + 200) * rowBytes..<(y + 201) * rowBytes])
+        }
+      }
+      return Self.image(bytes)
+    }
+    var stitcher = try #require(
+      ScrollStitcher(first: frame(100), scrollbarWidth: Self.scrollbar, maxHeight: 100_000))
+    for offset in [130.5, 161, 191.5, 236] {
+      let attempts = stitcher.attempts
+      let outcome = stitcher.add(frame(offset))
+      guard case .moved(let grown) = outcome else {
+        Issue.record("小区域滚到 \(offset) 没对上：\(attempts)")
+        return
+      }
+      #expect(grown > 0, "滚到 \(offset) grown \(grown)，\(attempts)")
+    }
+  }
+
   @Test func stitchesFractionalScrolling() throws {
     // 2026-10-17 用户在 macOS 27 上对着 Claude 的对话长截图「一直对不上」：网页内核的滚动停在小数像素上，滚过之后
     // 有字的行没有一行逐字节相同。整像素、半像素交替着滚，每一帧都要接上，长度差不出一两行

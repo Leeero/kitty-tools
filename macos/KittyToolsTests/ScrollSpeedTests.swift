@@ -74,6 +74,13 @@ struct ScrollSpeedTests {
     #expect(ScrollCapture.tickPoints(velocity: 300, seconds: -1, carry: 0.5).points == 0)
   }
 
+  @Test func unknownBandStartsWithSmallProbes() {
+    // 还没认出哪一块在滚：用 startupHeight（80 点）当这一块，不能按 900 点的大选区放开速度，也不能允许一次领先 450 点
+    #expect(ScrollCapture.velocity(speed: .fast, height: 900, scale: 2, gain: 2, band: 80) == 96)
+    #expect(ScrollCapture.room(lead: 0, band: 80, scale: 2, gain: 2) == 40)
+    #expect(ScrollCapture.velocity(speed: .slow, height: 900, scale: 2, gain: 2, band: 80) == 24)
+  }
+
   @Test func leadIsCappedAtHalfTheMovingBlock() {
     // 选区 1000 点高、2 倍屏、1 点滚 2 像素：最多领先 500 点（半个选区高 = 1000 像素）
     #expect(ScrollCapture.room(lead: 0, band: 1000, scale: 2, gain: 2) == 500)

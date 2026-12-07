@@ -437,10 +437,15 @@ final class ScrollCapture {
   // MARK: 自动滚动
 
   /// 选区里真正在动的那一块有多高（点）：自动滚动的领先上限按它算，不按选区高（2026-11-13 用户：页面里某个小的
-  /// 滚动区域长截图一直「对不上」——选区比这块大时，两帧之间能接上的位移只和这块有关）。还没量出来时是整个选区
+  /// 滚动区域长截图一直「对不上」——选区比这块大时，两帧之间能接上的位移只和这块有关）。
+  /// 还没量出哪一块在滚时按 startupHeight 试探：最多 80 点高、最多领先它的一半。大选区里嵌着小滚动区时，
+  /// 按整个选区发滚轮会在第一次成功拼接前就滚过那一整块，之后永远量不出来
+  private static let startupHeight: CGFloat = 80
+
   private var band: CGFloat {
     let rows = stitcher.movingRows
-    return rows.isEmpty ? region.height : min(region.height, CGFloat(rows.count) / scale)
+    return rows.isEmpty
+      ? min(region.height, startupHeight) : min(region.height, CGFloat(rows.count) / scale)
   }
 
   private func toggleAutoScroll() {
@@ -458,7 +463,8 @@ final class ScrollCapture {
     lostStreak = 0
     carry = 0
     postedAtReference = posted  // 停着时没发过滚轮：参照帧开截时就是现在这个数
-    velocity = Self.velocity(speed: speed, height: region.height, scale: scale, gain: gain)
+    velocity = Self.velocity(
+      speed: speed, height: region.height, scale: scale, gain: gain, band: band)
     notice = nil
     isAutoScrolling = true
     stitcher.tracksColumns = true  // 要它的左右边界才能把滚轮对准在动那一块
@@ -471,7 +477,8 @@ final class ScrollCapture {
   /// 面板上换了速度：下一帧就按新的速度发，记下来下次照用
   private func setSpeed(_ speed: Prefs.ScrollSpeed) {
     self.speed = speed
-    velocity = Self.velocity(speed: speed, height: region.height, scale: scale, gain: gain)
+    velocity = Self.velocity(
+      speed: speed, height: region.height, scale: scale, gain: gain, band: band)
     UserDefaults.standard.set(speed.rawValue, forKey: Prefs.scrollCaptureSpeed)
   }
 
@@ -556,7 +563,8 @@ final class ScrollCapture {
       let shift = CGFloat(stitcher.lastShift) * direction  // 沿 direction 为正（像素）
       if abs(sent) >= 4, (shift > 0) != (sent > 0) { wheelSign = -wheelSign }
       gain = Self.calibrated(gain, shift: shift, sent: sent, scale: scale)
-      velocity = Self.velocity(speed: speed, height: region.height, scale: scale, gain: gain)
+      velocity = Self.velocity(
+        speed: speed, height: region.height, scale: scale, gain: gain, band: band)
     case .lost:
       lostStreak += 1
       if lostStreak >= 4 {
@@ -587,9 +595,13 @@ final class ScrollCapture {
 
   /// 每秒发多少点（纯函数配单测）：每秒要滚出 speed 个选区高（像素），除以实测的倍率；最少 10 点，最多每秒三个选区高
   static func velocity(
-    speed: Prefs.ScrollSpeed, height: CGFloat, scale: CGFloat, gain: CGFloat
+    speed: Prefs.ScrollSpeed, height: CGFloat, scale: CGFloat, gain: CGFloat, band: CGFloat = 0
   ) -> CGFloat {
-    min(max(speed.heightsPerSecond * height * scale / max(gain, 0.01), 10), height * 3)
+    let band = band > 0 ? band : height
+    let full = min(max(speed.heightsPerSecond * height * scale / max(gain, 0.01), 10), height * 3)
+    // 小滚动区（比选区小）按这一块算，免得按选区高发太快；band == height 时就是整个页面在滚，不额外压速度
+    guard band < height else { return full }
+    return min(full, max(speed.heightsPerSecond * band * scale / max(gain, 0.01), 10))
   }
 
   /// 按这一段实测校准倍率（纯函数配单测）：发了 sent 点、画面滚了 shift 像素。发得太少、画面往回走不算；

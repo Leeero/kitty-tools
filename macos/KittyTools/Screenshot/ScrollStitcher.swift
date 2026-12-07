@@ -226,13 +226,8 @@ struct ScrollStitcher {
       ?? Self.stripeMatch(
         from: reference, to: frame, hint: hint, attempts: &attempts)
     if found == nil {
-      let ink = (0..<height).count { reference.ink[$0] }
-      let still = (0..<height).count { reference.ink[$0] && a[$0] == b[$0] }
-      if Double(changed) < Self.quietShare * Double(height)
-        || Double(still) > Self.stillShare * Double(ink)
-      {
-        return .unchanged
-      }
+      // 先试网页内核的容差匹配：小滚动区半像素滚动时，整行逐字节对不上，但只在小区域的列上仍有稳定位移；
+      // 大片原地不动的静止内容不能先挡住它（2026-12-04 小滚动区半像素嵌套）
       found =
         relocate(frame, attempts: &attempts)
         ?? Self.fuzzyMatch(
@@ -240,6 +235,15 @@ struct ScrollStitcher {
         )
       // 位置没变：原地变回了画布上更早的样子（.moved 的位移不会是 0，自动滚动拿它当除数）
       if found?.dy == 0 { return .unchanged }
+      if found == nil {
+        let ink = (0..<height).count { reference.ink[$0] }
+        let still = (0..<height).count { reference.ink[$0] && a[$0] == b[$0] }
+        if Double(changed) < Self.quietShare * Double(height)
+          || Double(still) > Self.stillShare * Double(ink)
+        {
+          return .unchanged
+        }
+      }
     }
     guard let match = found else { return .lost }
     let dy = match.dy
@@ -520,7 +524,11 @@ struct ScrollStitcher {
       (0..<height).contains($0 + shift) && a.hashes[$0 + shift] != b.hashes[$0 + shift]
     }
     let support = tally[shift + height]
-    guard shift != 0, support >= minVotes, Double(support) >= minShare * Double(overlap.count)
+    // 没有第二个候选（second 是 0）时，这一个位移得说清大半重叠才算数：小区域半像素滚动时，
+    // 恰好对上的几行会凑出一个没人竞争的假位移（票只有两成多），挡住后面更可靠的容差匹配
+    let clear = second > 0 || Double(support) * 2 >= Double(overlap.count)
+    guard
+      shift != 0, support >= minVotes, Double(support) >= minShare * Double(overlap.count), clear
     else { return nil }
     let matched = overlap.filter { b.hashes[$0] == a.hashes[$0 + shift] }
     return Match(
@@ -573,8 +581,9 @@ struct ScrollStitcher {
     func hit(_ key: Int) -> Bool { hit(key, shift) }
     let counted = living(overlap, stripes: stripes, matched: hit)
     let support = tally[shift + height]
+    let clear = second > 0 || Double(support) * 2 >= Double(counted.count)
     guard shift != 0, support >= minVotes, !counted.isEmpty,
-      Double(support) >= minShare * Double(counted.count)
+      Double(support) >= minShare * Double(counted.count), clear
     else { return nil }
     let matched = overlap.filter(hit)
     return Match(
