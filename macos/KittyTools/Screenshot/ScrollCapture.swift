@@ -96,6 +96,10 @@ final class ScrollCapture {
   private var lostStreak = 0
   /// 截屏出错，抓帧循环已经停了（只剩拷贝、存储和取消）
   private var captureStopped = false
+  /// AX 滚动位置传感器：读不到（没授权 / 不暴露滚动条）时 nil，纯像素匹配兜底
+  private var sensor: ScrollOffsetSensor?
+  /// 上一次成功接上的那一帧开截时的滚动条位置（学比例 → 像素用）
+  private var referenceFraction: Double?
 
   private init(region: CGRect, screen: NSScreen) async throws {
     scale = screen.backingScaleFactor
@@ -234,7 +238,24 @@ final class ScrollCapture {
         postedAtCapture = shot.posted
         let frame = await ScrollStitcher.frame(shot.image, layout: stitcher.layout)
         guard continuation != nil else { return }
-        var outcome = stitcher.add(frame, heading: isAutoScrolling ? Int(direction) : 0)
+        // AX 读回的滚动条位置：算一个位移先验给拼接器（候选一样时挑离先验最近的）。读在主线、一次约 1 ms
+        // （同 ElementFinder），读不到就 nil，纯像素匹配兜底
+        let fraction =
+          isAutoScrolling ? ScrollOffsetReader.read(at: readPoint, pid: nil)?.fraction : nil
+        var preferred: Int? = nil
+        if let fraction, var sensor = sensor {
+          if let delta = sensor.update(fraction: fraction) {
+            preferred = sensor.priorDy(fractionDelta: delta)
+          }
+          self.sensor = sensor
+        }
+        var outcome = stitcher.add(
+          frame, heading: isAutoScrolling ? Int(direction) : 0, preferred: preferred)
+        // 接上了就从匹配出的像素位移学比例 → 像素，给之后的先验用
+        if case .moved = outcome, let fraction, let reference = referenceFraction {
+          sensor?.learn(dy: stitcher.lastShift, fractionDelta: fraction - reference)
+        }
+        if case .moved = outcome { referenceFraction = fraction }
         if Self.restarts(outcome, hasScrolled: hasScrolled, stitched: counts.moved > 0) {
           stitcher.restart(from: frame)
           outcome = .unchanged
@@ -273,6 +294,12 @@ final class ScrollCapture {
           contentFilter: filter, configuration: configuration), posted
       )
     }
+  }
+
+  /// 读滚动条位置的点：光标在选区里就用它（滚轮就落在它底下），否则用选区中心
+  private var readPoint: CGPoint {
+    let mouse = NSEvent.mouseLocation
+    return region.contains(mouse) ? mouse : CGPoint(x: region.midX, y: region.midY)
   }
 
   /// 连着几帧画面没变
@@ -465,6 +492,15 @@ final class ScrollCapture {
     postedAtReference = posted  // 停着时没发过滚轮：参照帧开截时就是现在这个数
     velocity = Self.velocity(
       speed: speed, height: region.height, scale: scale, gain: gain, band: band)
+    // AX 滚动位置传感器：先读一次当前位置当基准，读不到就纯像素匹配兜底
+    if let initial = ScrollOffsetReader.read(at: readPoint, pid: nil) {
+      sensor = ScrollOffsetSensor()
+      _ = sensor?.update(fraction: initial.fraction)
+      referenceFraction = initial.fraction
+    } else {
+      sensor = nil
+      referenceFraction = nil
+    }
     notice = nil
     isAutoScrolling = true
     stitcher.tracksColumns = true  // 要它的左右边界才能把滚轮对准在动那一块
@@ -488,6 +524,8 @@ final class ScrollCapture {
     stitcher.tracksColumns = false
     panel.hudView.onFrame = nil
     panel.hudView.isAutoScrolling = false
+    sensor = nil
+    referenceFraction = nil
     updateStatus()
   }
 

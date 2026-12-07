@@ -185,8 +185,8 @@ struct ScrollStitcher {
   }
 
   /// 接一帧（尺寸必须和第一帧相同）：当场算帧再接（单测、截图自检用；长截图会话在主线程外算帧，见 frame(_:layout:)）
-  mutating func add(_ image: CGImage, heading: Int = 0) -> Outcome {
-    add(Frame(image, layout: layout), heading: heading)
+  mutating func add(_ image: CGImage, heading: Int = 0, preferred: Int? = nil) -> Outcome {
+    add(Frame(image, layout: layout), heading: heading, preferred: preferred)
   }
 
   /// 算一帧要的东西（拷像素、逐行哈希、分段亮度和）只看这几样，带到主线程外去算
@@ -206,7 +206,7 @@ struct ScrollStitcher {
   }
 
   /// 接一帧算好的（nil：尺寸不对、画不进位图）。heading：自动滚动时往哪边滚（见 Hint）
-  mutating func add(_ frame: Frame?, heading: Int = 0) -> Outcome {
+  mutating func add(_ frame: Frame?, heading: Int = 0, preferred: Int? = nil) -> Outcome {
     attempts = []
     guard let frame else { return .lost }
     let a = reference.hashes
@@ -219,7 +219,9 @@ struct ScrollStitcher {
     let shifted = (0..<height).filter { y in
       (0..<bins).count { reference.profile[y * bins + $0] != frame.profile[y * bins + $0] } >= 2
     }
-    let hint = Hint(band: (shifted.first ?? 0)..<((shifted.last ?? -1) + 1), heading: heading)
+    let hint = Hint(
+      band: (shifted.first ?? 0)..<((shifted.last ?? -1) + 1), heading: heading,
+      preferred: preferred)
     var found =
       Self.match(
         from: reference, to: frame, hint: hint, attempts: &attempts)
@@ -411,6 +413,8 @@ struct ScrollStitcher {
   struct Hint {
     let band: Range<Int>
     let heading: Int
+    /// AX 读回的位移先验（像素，正 = 往下滚）：候选差不多时挑离它最近的，只在 tie-break 用，不改变正常匹配
+    var preferred: Int?
   }
 
   /// 票数接近时的复核（2026-11-26 issue #57 第三轮，微信真帧）：聊天记录里一条条消息长得差不多（头像、气泡一样，
@@ -470,8 +474,15 @@ struct ScrollStitcher {
     // 几个一模一样（每段平均差不到 16）：分不出滚了几条，取其中票数最多的（重叠最多的）；自动滚动时只在它滚的方向里取
     guard scores[0].score < noise else { return nil }
     let tied = Set(scores.filter { $0.score - scores[0].score < noise }.map(\.dy))
-    let leader = refined.map(\.dy).first {
+    let candidates = refined.map(\.dy).filter {
       tied.contains($0) && (hint.heading == 0 || $0.signum() == hint.heading)
+    }
+    // AX 读回的位移先验（滚动条比例差）在候选都一样时挑离它最近的；没有先验照旧取第一个（重叠最多的在前）
+    let leader: Int?
+    if let preferred = hint.preferred {
+      leader = candidates.min { abs($0 - preferred) < abs($1 - preferred) }
+    } else {
+      leader = candidates.first
     }
     attempt.checked = leader
     return leader
