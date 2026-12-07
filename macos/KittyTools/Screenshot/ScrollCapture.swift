@@ -445,7 +445,7 @@ final class ScrollCapture {
   private var band: CGFloat {
     let rows = stitcher.movingRows
     return rows.isEmpty
-      ? min(region.height, startupHeight) : min(region.height, CGFloat(rows.count) / scale)
+      ? min(region.height, Self.startupHeight) : min(region.height, CGFloat(rows.count) / scale)
   }
 
   private func toggleAutoScroll() {
