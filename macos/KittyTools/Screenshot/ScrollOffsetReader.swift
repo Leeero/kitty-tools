@@ -14,6 +14,9 @@ enum ScrollOffsetReader {
     let fraction: Double
     /// 可滚动区域在屏幕上的可见框（AppKit 全局坐标、原点主屏左下、点）
     let frame: CGRect
+    /// 整段内容的高度（点）：由滚动条滑块占轨道的比例推出（视口 ÷ 内容 = 滑块 ÷ 轨道）。读不到（滑块不暴露 / 轨道读不到）时 nil，
+    /// 调用方拿它把比例差换算成精确像素偏移
+    let contentHeight: Double?
   }
 
   /// 每次跨进程调用最多等这么久（秒）
@@ -77,7 +80,7 @@ enum ScrollOffsetReader {
     return true
   }
 
-  /// 读一根滚动条的位置和它所属滚动区的可见框
+  /// 读一根滚动条的位置、它所属滚动区的可见框，和整段内容高度
   private static func read(bar: AXUIElement) -> Offset? {
     let names =
       [
@@ -95,10 +98,42 @@ enum ScrollOffsetReader {
     } else {
       fraction = Swift.min(Swift.max(value, 0), 1)
     }
-    var frame = Self.frame(of: bar)
-    if frame.isNull, let parent = Self.element(list[3]) { frame = Self.frame(of: parent) }
-    guard !frame.isNull else { return nil }
-    return Offset(fraction: fraction, frame: frame)
+    let parent = Self.element(list[3])
+    let viewport = parent.map(Self.frame(of:)) ?? .null
+    let scrollbarFrame = Self.frame(of: bar)
+    let thumb = Self.thumbHeight(of: bar)
+    // 内容高度优先由「滑块占轨道比例」推：视口 / 内容 = 滑块高 / 轨道高；读不到滑块、或有些 App 的 max−min 是
+    // 「内容高 − 视口高」（按点算，不是归一化）时，退回 max−min
+    let contentHeight: Double?
+    if let thumb, thumb > 0, viewport.height > 0, scrollbarFrame.height > 0 {
+      contentHeight = Double(viewport.height) * Double(scrollbarFrame.height) / Double(thumb)
+    } else if let minValue, let maxValue, maxValue > minValue, viewport.height > 0 {
+      contentHeight = Double(viewport.height) + (maxValue - minValue)
+    } else {
+      contentHeight = nil
+    }
+    guard !viewport.isNull else { return nil }
+    return Offset(fraction: fraction, frame: viewport, contentHeight: contentHeight)
+  }
+
+  /// 滚动条里那个滑块（角色 AXValueIndicator）的高度；读不到 nil
+  private static func thumbHeight(of bar: AXUIElement) -> CGFloat? {
+    var children: CFTypeRef?
+    guard
+      AXUIElementCopyAttributeValue(bar, kAXChildrenAttribute as CFString, &children) == .success,
+      let kids = children as? [AXUIElement]
+    else { return nil }
+    for kid in kids {
+      AXUIElementSetMessagingTimeout(kid, timeout)
+      var role: CFTypeRef?
+      guard
+        AXUIElementCopyAttributeValue(kid, kAXRoleAttribute as CFString, &role) == .success,
+        role as? String == kAXValueIndicatorRole
+      else { continue }
+      let frame = Self.frame(of: kid)
+      if !frame.isNull { return frame.height }
+    }
+    return nil
   }
 
   /// CFTypeRef → AXUIElement（没认过类型不瞎转）
